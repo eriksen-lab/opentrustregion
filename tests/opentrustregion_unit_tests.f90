@@ -10986,11 +10986,11 @@ contains
             case_accepted(6) = [.false., .false., .true., .true., .true., .true.]
 
         ! cases with the objective function value, the actual and the predicted
-        ! function change, whether the micro iterations converged, whether the step is
-        ! unresolved, which requires that neither change can be resolved relative to
-        ! the objective function value, and whether maximum precision is reached, which
-        ! requires that only the predicted change can not be resolved and that the step
-        ! is rejected
+        ! function change, whether the micro iterations converged and whether the step
+        ! is unresolved, which requires that neither change can be resolved relative to
+        ! the objective function value, of which those of a rejected step with only the
+        ! predicted change below the resolution (unresolved_prediction_cases) are
+        ! retried at half their length, which a block of their own checks
         character(len=*), parameter :: precision_case_names(9) = &
             [character(len=68) :: "vanishing function changes", &
              "changes below the resolution of a large function value", &
@@ -11012,9 +11012,8 @@ contains
             precision_case_converged(9) = [.true., .true., .true., .true., .true., &
                                            .true., .false., .true., .true.], &
             precision_case_unresolved(9) = [.true., .true., .false., .true., .false., &
-                                            .false., .false., .false., .false.], &
-            precision_case_reached(9) = [.false., .false., .false., .false., .false., &
-                                         .true., .true., .false., .false.]
+                                            .false., .false., .false., .false.]
+        integer(ip), parameter :: unresolved_prediction_cases(2) = [6_ip, 7_ip]
 
         ! cases of function changes which reject the step whatever their ratio, a
         ! predicted increase, as for a Newton step along a slightly negative curvature,
@@ -11042,7 +11041,8 @@ contains
         type(solver_state_type) :: state
         type(solver_settings_type) :: settings
         type(test_context_type), target :: context
-        integer(ip) :: i, error
+        integer(ip) :: i, j, error
+        real(rp) :: step_norm
 
         ! assume tests pass
         test_accept_trust_region_step = .true.
@@ -11124,10 +11124,9 @@ contains
             end if
         end do
 
-        ! check for every case whether the step is flagged as unresolved and whether
-        ! maximum precision is reported as reached, where an unresolved step is
-        ! accepted without a warning and a step at maximum precision is rejected with a
-        ! warning, both with the trust radius left unchanged
+        ! check for every case whether the step is flagged as unresolved, where an
+        ! unresolved step is accepted without a warning and with the trust radius left
+        ! unchanged, and that maximum precision is not reported as reached
         do i = 1, size(precision_case_names)
             state%trust_radius = 1.0_rp
             context%log_message = ""
@@ -11145,17 +11144,16 @@ contains
                     "step detected incorrectly for "//trim(precision_case_names(i))//"."
                 test_accept_trust_region_step = .false.
             end if
-            if (state%max_precision_reached .neqv. precision_case_reached(i)) then
+            if (state%max_precision_reached) then
                 write(stderr, *) "test_accept_trust_region_step failed: Maximum "// &
-                    "precision detected incorrectly for "// &
+                    "precision reported as reached for "// &
                     trim(precision_case_names(i))//"."
                 test_accept_trust_region_step = .false.
             end if
-            if (.not. (precision_case_unresolved(i) .or. precision_case_reached(i))) &
-                cycle
-            if (accept_step .neqv. precision_case_unresolved(i)) then
-                write(stderr, *) "test_accept_trust_region_step failed: Step "// &
-                    "acceptance incorrect for "//trim(precision_case_names(i))//"."
+            if (.not. precision_case_unresolved(i)) cycle
+            if (.not. accept_step) then
+                write(stderr, *) "test_accept_trust_region_step failed: Unresolved "// &
+                    "step rejected for "//trim(precision_case_names(i))//"."
                 test_accept_trust_region_step = .false.
             end if
             if (.not. is_close(state%trust_radius, 1.0_rp)) then
@@ -11163,12 +11161,63 @@ contains
                     "radius changed for "//trim(precision_case_names(i))//"."
                 test_accept_trust_region_step = .false.
             end if
-            if ((index(context%log_message, " "//function_unchanged_warning_msg) > &
-                 0) .neqv. precision_case_reached(i)) then
+            if (index(context%log_message, " "//function_unchanged_warning_msg) > 0) &
+                then
                 write(stderr, *) "test_accept_trust_region_step failed: Warning "// &
-                    "printed incorrectly for "//trim(precision_case_names(i))//"."
+                    "printed for "//trim(precision_case_names(i))//"."
                 test_accept_trust_region_step = .false.
             end if
+        end do
+
+        ! check for every step rejected with only the predicted change below the
+        ! resolution that a step of half the trust radius is rejected and retried at
+        ! half its length without a warning, and that a step of the square root of the
+        ! machine precision is rejected with maximum precision reached, a warning and
+        ! the trust radius left unchanged
+        do i = 1, size(unresolved_prediction_cases)
+            do j = 1, 2
+                step_norm = merge(0.5_rp, sqrt(epsilon(1.0_rp)), j == 1)
+                state%trust_radius = 1.0_rp
+                context%log_message = ""
+                accept_step = accept_trust_region_step( &
+                    step_norm, precision_case_funcs(unresolved_prediction_cases(i)), &
+                    precision_case_actual(unresolved_prediction_cases(i)), &
+                    precision_case_predicted(unresolved_prediction_cases(i)), &
+                    precision_case_converged(unresolved_prediction_cases(i)), &
+                    settings, state, unresolved_step, error)
+                if (error /= 0) then
+                    write(stderr, *) "test_accept_trust_region_step failed: "// &
+                        "Produced error for "// &
+                        trim(precision_case_names(unresolved_prediction_cases(i)))//"."
+                    test_accept_trust_region_step = .false.
+                end if
+                if (accept_step .or. unresolved_step) then
+                    write(stderr, *) "test_accept_trust_region_step failed: Step "// &
+                        "accepted for "// &
+                        trim(precision_case_names(unresolved_prediction_cases(i)))//"."
+                    test_accept_trust_region_step = .false.
+                end if
+                if (state%max_precision_reached .neqv. (j == 2)) then
+                    write(stderr, *) "test_accept_trust_region_step failed: "// &
+                        "Maximum precision detected incorrectly for "// &
+                        trim(precision_case_names(unresolved_prediction_cases(i)))//"."
+                    test_accept_trust_region_step = .false.
+                end if
+                if ((index(context%log_message, " "//function_unchanged_warning_msg) > &
+                     0) .neqv. (j == 2)) then
+                    write(stderr, *) "test_accept_trust_region_step failed: "// &
+                        "Warning printed incorrectly for "// &
+                        trim(precision_case_names(unresolved_prediction_cases(i)))//"."
+                    test_accept_trust_region_step = .false.
+                end if
+                if (.not. is_close(state%trust_radius, merge( &
+                    trust_radius_shrink_factor * step_norm, 1.0_rp, j == 1))) then
+                    write(stderr, *) "test_accept_trust_region_step failed: Trust "// &
+                        "radius not updated correctly for "// &
+                        trim(precision_case_names(unresolved_prediction_cases(i)))//"."
+                    test_accept_trust_region_step = .false.
+                end if
+            end do
         end do
 
         ! check for every error case that the error is reported with an error message

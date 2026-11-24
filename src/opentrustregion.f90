@@ -3861,11 +3861,13 @@ contains
                          ieee_is_finite(pred_func_diff)
         if (.not. micro_converged .or. pred_func_diff >= 0.0_rp .or. &
             actual_func_diff >= 0.0_rp .or. .not. finite_changes) then
-            ! a rejected step whose predicted function change can not be resolved can
-            ! not be improved by a smaller trust radius, as when the objective function
-            ! and the orbital update disagree by more than the resolution, so the step
-            ! is not taken and maximum precision is reached, unless the objective
-            ! function is not finite even at such a short step, which is an error
+            ! a rejected step whose actual function change can be resolved but whose
+            ! predicted change can not shows a model that is wrong over the step, whose
+            ! error shrinks with the step, so the step is retried at half its length;
+            ! a step no longer than sqrt(eps), along which a curvature error of order
+            ! one changes the function by at most eps / 2, is not taken and maximum
+            ! precision is reached instead, and an actual change that is not finite
+            ! is an error
             if (abs(pred_func_diff) <= func_resolution) then
                 if (.not. finite_changes) then
                     call settings%log("Objective function returned a value that is "// &
@@ -3874,8 +3876,15 @@ contains
                     accept_trust_region_step = .false.
                     return
                 end if
-                call settings%log(function_unchanged_warning_msg, verbosity_warning)
-                state%max_precision_reached = .true.
+                if (min(state%trust_radius, solution_norm) <= sqrt(epsilon(1.0_rp))) &
+                    then
+                    call settings%log(function_unchanged_warning_msg, verbosity_warning)
+                    state%max_precision_reached = .true.
+                    accept_trust_region_step = .false.
+                    return
+                end if
+                state%trust_radius = trust_radius_shrink_factor * &
+                                     min(state%trust_radius, solution_norm)
                 accept_trust_region_step = .false.
                 return
             end if
