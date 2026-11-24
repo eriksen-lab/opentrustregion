@@ -42,7 +42,8 @@ module opentrustregion_core
         numerical_zero = 1e-14_rp, precond_floor = 1e-10_rp, &
         hess_symm_thres = 1e-12_rp, residual_norm_floor = 1e-12_rp, &
         level_shift_local_thres = 1e-12_rp, newton_eigval_thresh = -1e-5_rp, &
-        precond_rel_floor_factor = 1e-2_rp, func_resolution_safety_factor = 1e2_rp
+        precond_rel_floor_factor = 1e-2_rp, func_resolution_safety_factor = 1e2_rp, &
+        secant_asymm_thres = 1e-1_rp
 
     ! define verbosity levels
     integer(ip), parameter :: verbosity_silent = 0, verbosity_error = 1, &
@@ -338,17 +339,18 @@ contains
         type(solver_state_type), intent(out), target, optional :: state
 
         real(rp) :: func, grad_norm, grad_rms, mu, n_kappa, kappa_norm, lambda, &
-                    last_grad_norm
-        real(rp), allocatable :: kappa(:), grad(:), h_diag(:)
+                    step_last_grad_diff, last_step_grad_diff, secant_asymm_bound
+        real(rp), allocatable :: kappa(:), grad(:), h_diag(:), last_grad(:), &
+                                 grad_diff(:), last_step(:), last_grad_diff(:)
         logical :: macro_converged, stable, conv_check_passed, local_region, &
-                   unresolved_step
+                   unresolved_step, last_step_unresolved
         integer(ip) :: imacro
         character(len=300) :: msg
         procedure(hess_x_type), pointer :: hess_x_funptr
         type(solver_settings_type) :: local_settings
         type(solver_state_type), target :: local_state
         type(solver_state_type), pointer :: current_state
-        real(rp), external :: dnrm2
+        real(rp), external :: dnrm2, ddot
 
         ! initialize error flag
         error = 0
@@ -381,9 +383,9 @@ contains
         stable = .true.
 
         ! no step whose function change can not be resolved has been taken yet, so
-        ! there is no gradient norm such a step has to lower either
+        ! there is no gradient change of such a step to judge the next one by either
         unresolved_step = .false.
-        last_grad_norm = huge(1.0_rp)
+        last_step_unresolved = .false.
 
         ! initialize random number generator
         call init_rng(local_settings%seed)
@@ -410,7 +412,8 @@ contains
         call local_settings%log(repeat("-", 109), verbosity_info)
 
         ! allocate arrays
-        allocate(kappa(n_param), grad(n_param), h_diag(n_param))
+        allocate(kappa(n_param), grad(n_param), h_diag(n_param), last_grad(n_param), &
+                 grad_diff(n_param), last_step(n_param), last_grad_diff(n_param))
 
         ! initialize orbital rotation matrix
         kappa = 0.0_rp
@@ -435,14 +438,36 @@ contains
                 ! point is taken as one at maximum precision
                 if (grad_norm <= 0.0_rp) current_state%max_precision_reached = .true.
 
-                ! a step whose function change can not be resolved is judged by the
-                ! gradient instead, so that no further progress can be resolved once
-                ! the gradient norm does not decrease along such a step
-                if (unresolved_step .and. grad_norm >= last_grad_norm) then
-                    call local_settings%log(function_unchanged_warning_msg, &
-                                            verbosity_warning)
-                    current_state%max_precision_reached = .true.
+                ! a step whose function change can not be resolved is judged by its
+                ! gradient change: maximum precision is reached once two consecutive
+                ! such steps violate the symmetry s_k^T y_(k-1) = s_(k-1)^T y_k by a
+                ! sizeable fraction of what random gradient changes would give,
+                ! (|s_k| |y_(k-1)| + |s_(k-1)| |y_k|) / sqrt(n_param), since the
+                ! gradient changes are then rounding noise
+                if (unresolved_step) then
+                    grad_diff = grad - last_grad
+                    if (last_step_unresolved) then
+                        step_last_grad_diff = &
+                            ddot(n_param, kappa, 1_ip, last_grad_diff, 1_ip)
+                        last_step_grad_diff = &
+                            ddot(n_param, last_step, 1_ip, grad_diff, 1_ip)
+                        secant_asymm_bound = secant_asymm_thres * &
+                                             (dnrm2(n_param, kappa, 1_ip) * &
+                                              dnrm2(n_param, last_grad_diff, 1_ip) + &
+                                              dnrm2(n_param, last_step, 1_ip) * &
+                                              dnrm2(n_param, grad_diff, 1_ip)) / &
+                                             sqrt(real(n_param, kind=rp))
+                        if (abs(step_last_grad_diff - last_step_grad_diff) >= &
+                            secant_asymm_bound) then
+                            call local_settings%log(function_unchanged_warning_msg, &
+                                                    verbosity_warning)
+                            current_state%max_precision_reached = .true.
+                        end if
+                    end if
+                    last_step = kappa
+                    last_grad_diff = grad_diff
                 end if
+                last_step_unresolved = unresolved_step
                 unresolved_step = .false.
 
                 ! update the state with the current point, whose row is printed below
@@ -520,9 +545,9 @@ contains
             ! iteration since its step would never be evaluated
             if (imacro == local_settings%n_macro) exit
 
-            ! remember the gradient norm of the point the step leaves, which judges a
+            ! remember the gradient of the point the step leaves, whose change judges a
             ! step whose function change can not be resolved
-            last_grad_norm = grad_norm
+            last_grad = grad
 
             if (string_in("davidson", local_settings%subsystem_solver)) then
                 ! solve trust region subproblem with (Jacobi-)Davidson
@@ -587,7 +612,7 @@ contains
         end do
 
         ! deallocate arrays
-        deallocate(kappa, grad, h_diag)
+        deallocate(kappa, grad, h_diag, last_grad, grad_diff, last_step, last_grad_diff)
 
         ! stop if no convergence
         if (.not. macro_converged) then
