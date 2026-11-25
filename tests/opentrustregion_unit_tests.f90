@@ -3690,6 +3690,29 @@ contains
             test_solver = .false.
         end if
 
+        ! minimize the shifted cubic as above from a start trust radius of 1e-6, so
+        ! that the steps, whose function changes can not be resolved, cover the
+        ! distance of 1e-2 to the minimum within the default number of macro
+        ! iterations only if the function changes estimated from the gradients expand
+        ! the trust radius
+        settings = solver_settings_type()
+        settings%grad_noise = .false.
+        settings%n_random_trial_vectors = 0
+        settings%n_extra_trial_vectors = 0
+        settings%conv_tol = 1e-10_rp
+        settings%start_trust_radius = 1e-6_rp
+        settings%context => cubic_context
+        cubic_context%vars = [1e-2_rp, 0.0_rp]
+        call solver(update_orbs_funptr, obj_func_funptr, 2_ip, error, settings, state)
+        if (error /= 0 .or. &
+            .not. is_below(norm2(cubic_gradient(cubic_context%vars)) / sqrt(2.0_rp), &
+                           settings%conv_tol) .or. state%max_precision_reached) then
+            write(stderr, *) "test_solver failed: Did not converge from a small "// &
+                "start trust radius along steps whose function change can not be "// &
+                "resolved."
+            test_solver = .false.
+        end if
+
         ! start at the minimum of the quadratic model 1/2 |x|^2 at the origin, where
         ! the gradient vanishes exactly, with a vanishing convergence threshold, which
         ! the gradient can therefore not pass, and check that the solver stops there
@@ -9027,7 +9050,8 @@ contains
                 [character(len=18) :: "davidson_ls", "jacobi-davidson_ls"]
         type(solver_settings_type) :: settings
         type(solver_state_type), target :: state
-        real(rp) :: func, grad_norm, mu, solution_norm, noise, residual_tol
+        real(rp) :: func, grad_norm, mu, solution_norm, pred_func_diff, &
+                    ref_pred_func_diff, noise, residual_tol
         real(rp), dimension(n_param) :: grad, h_diag, solution, newton_solution, eigvals
         real(rp) :: rotation(n_param, n_param), h_diag_stagnation(n_stagnation), &
                     solution_stagnation(n_stagnation), double_well_grad(2), &
@@ -9068,7 +9092,7 @@ contains
         call level_shifted_davidson(func, grad, grad_norm, h_diag, n_param, &
                                     obj_func_funptr, hess_x_funptr, settings, .false., &
                                     state, solution, solution_norm, mu, &
-                                    unresolved_step, error)
+                                    pred_func_diff, unresolved_step, error)
         if (error /= 0) then
             write(stderr, *) "test_level_shifted_davidson failed: Produced error "// &
                 "near minimum with trust radius shorter than Newton step."
@@ -9094,6 +9118,14 @@ contains
                 "near minimum."
             test_level_shifted_davidson = .false.
         end if
+        ref_pred_func_diff = dot_product(solution, &
+                                         grad + 0.5_rp * matmul(context%hess, solution))
+        if (.not. is_close(pred_func_diff, ref_pred_func_diff, &
+                           1e-8_rp * abs(ref_pred_func_diff))) then
+            write(stderr, *) "test_level_shifted_davidson failed: Predicted "// &
+                "function change of the step wrong near minimum."
+            test_level_shifted_davidson = .false.
+        end if
 
         ! run level-shifted Jacobi-Davidson near a saddle point with a slightly
         ! asymmetric Hessian linear transformation and check whether the reported
@@ -9113,7 +9145,7 @@ contains
         call level_shifted_davidson(func, grad, grad_norm, h_diag, n_param, &
                                     obj_func_funptr, hess_x_funptr, settings, .false., &
                                     state, solution, solution_norm, mu, &
-                                    unresolved_step, error)
+                                    pred_func_diff, unresolved_step, error)
         if (error /= 0) then
             write(stderr, *) "test_level_shifted_davidson failed: Produced error "// &
                 "with asymmetric Hessian linear transformation."
@@ -9156,7 +9188,7 @@ contains
         call level_shifted_davidson(0.0_rp, grad, norm2(grad), h_diag, n_param, &
                                     obj_func_funptr, hess_x_funptr, settings, .false., &
                                     state, solution, solution_norm, mu, &
-                                    unresolved_step, error)
+                                    pred_func_diff, unresolved_step, error)
         if (error /= 0) then
             write(stderr, *) "test_level_shifted_davidson failed: Produced error "// &
                 "for non-symmetric Hessian."
@@ -9198,7 +9230,7 @@ contains
             call level_shifted_davidson(func, grad, grad_norm, h_diag, n_param, &
                                         obj_func_funptr, hess_x_funptr, settings, &
                                         .false., state, solution, solution_norm, mu, &
-                                        unresolved_step, error)
+                                        pred_func_diff, unresolved_step, error)
             if (error /= merge(error_hess_x, error_obj_func, i_case == 1) + 1) then
                 write(stderr, *) "test_level_shifted_davidson failed: Error of "// &
                     "failing "// &
@@ -9225,7 +9257,7 @@ contains
             call level_shifted_davidson( &
                 func, refresh_context%grad, norm2(refresh_context%grad), h_diag, &
                 n_param, obj_func_funptr, hess_x_funptr, settings, .false., state, &
-                solution, solution_norm, mu, unresolved_step, error)
+                solution, solution_norm, mu, pred_func_diff, unresolved_step, error)
             if (error /= merge(error_hess_x + 1, 1_ip, fault_kind == error_fault)) then
                 write(stderr, *) "test_level_shifted_davidson failed: Hessian "// &
                     "linear transformation of the rebuilt reduced space returning "// &
@@ -9252,7 +9284,7 @@ contains
         call level_shifted_davidson( &
             1.0_rp, quadratic_context%grad, norm2(quadratic_context%grad), h_diag, &
             n_param, obj_func_funptr, hess_x_funptr, settings, .false., state, &
-            solution, solution_norm, mu, unresolved_step, error)
+            solution, solution_norm, mu, pred_func_diff, unresolved_step, error)
         if (error /= 0) then
             write(stderr, *) "test_level_shifted_davidson failed: Produced error "// &
                 "when the objective function does not change."
@@ -9294,7 +9326,7 @@ contains
         call level_shifted_davidson(0.5_rp, grad, norm2(grad), h_diag, n_param, &
                                     obj_func_funptr, hess_x_funptr, settings, .false., &
                                     state, solution, solution_norm, mu, &
-                                    unresolved_step, error)
+                                    pred_func_diff, unresolved_step, error)
         if (error /= 0) then
             write(stderr, *) "test_level_shifted_davidson failed: Produced error "// &
                 "when every step is rejected."
@@ -9325,7 +9357,7 @@ contains
         call level_shifted_davidson(0.5_rp, grad, norm2(grad), h_diag, n_param, &
                                     obj_func_funptr, hess_x_funptr, settings, .false., &
                                     state, solution, solution_norm, mu, &
-                                    unresolved_step, error)
+                                    pred_func_diff, unresolved_step, error)
         if (error /= 1) then
             write(stderr, *) "test_level_shifted_davidson failed: Did not report "// &
                 "an objective function which is infinite at every step."
@@ -9347,7 +9379,7 @@ contains
         call level_shifted_davidson(func, grad, norm2(grad), h_diag, n_param, &
                                     obj_func_funptr, hess_x_funptr, settings, .false., &
                                     state, solution, solution_norm, mu, &
-                                    unresolved_step, error)
+                                    pred_func_diff, unresolved_step, error)
         if (error /= 0) then
             write(stderr, *) "test_level_shifted_davidson failed: Produced error "// &
                 "with a single micro iteration."
@@ -9387,7 +9419,8 @@ contains
             call level_shifted_davidson( &
                 0.0_rp, quadratic_context%grad, 1.0_rp, h_diag_stagnation, &
                 n_stagnation, obj_func_funptr, hess_x_funptr, settings, .false., &
-                state, solution_stagnation, solution_norm, mu, unresolved_step, error)
+                state, solution_stagnation, solution_norm, mu, pred_func_diff, &
+                unresolved_step, error)
             if (error /= 0) then
                 write(stderr, *) "test_level_shifted_davidson failed: Produced "// &
                     "error when residual stagnates with "// &
@@ -9434,11 +9467,11 @@ contains
         hess_x_funptr => quadratic_hess_x
         state%trust_radius = 10.0_rp
         state%n_obj_func = 0
-        call level_shifted_davidson(0.0_rp, quadratic_context%grad, &
-                                    norm2(quadratic_context%grad), h_diag_stagnation, &
-                                    n_stagnation, obj_func_funptr, hess_x_funptr, &
-                                    settings, .false., state, solution_stagnation, &
-                                    solution_norm, mu, unresolved_step, error)
+        call level_shifted_davidson( &
+            0.0_rp, quadratic_context%grad, norm2(quadratic_context%grad), &
+            h_diag_stagnation, n_stagnation, obj_func_funptr, hess_x_funptr, settings, &
+            .false., state, solution_stagnation, solution_norm, mu, pred_func_diff, &
+            unresolved_step, error)
         if (error /= 0) then
             write(stderr, *) "test_level_shifted_davidson failed: Produced error "// &
                 "when Jacobi-Davidson needs several micro iterations after stagnation."
@@ -9489,7 +9522,7 @@ contains
             call level_shifted_davidson( &
                 0.0_rp, quadratic_context%grad, norm2(quadratic_context%grad), h_diag, &
                 n_param, obj_func_funptr, hess_x_funptr, settings, .false., state, &
-                solution, solution_norm, mu, unresolved_step, error)
+                solution, solution_norm, mu, pred_func_diff, unresolved_step, error)
             if (error /= 0) then
                 write(stderr, *) "test_level_shifted_davidson failed: Produced "// &
                     "error when reduced space stops growing for the "// &
@@ -9554,7 +9587,7 @@ contains
             call level_shifted_davidson(0.0_rp, grad, grad_norm, h_diag, n_param, &
                                         obj_func_funptr, hess_x_funptr, settings, &
                                         local_region, state, solution, solution_norm, &
-                                        mu, unresolved_step, error)
+                                        mu, pred_func_diff, unresolved_step, error)
             n_micro_ref = state%micro_iteration
             settings%grad_noise = .true.
             noise = merge(settings%local_red_factor, settings%global_red_factor, &
@@ -9563,7 +9596,7 @@ contains
             call level_shifted_davidson(0.0_rp, grad, grad_norm, h_diag, n_param, &
                                         obj_func_funptr, hess_x_funptr, settings, &
                                         local_region, state, solution, solution_norm, &
-                                        mu, unresolved_step, error)
+                                        mu, pred_func_diff, unresolved_step, error)
             if (error /= 0) then
                 write(stderr, *) "test_level_shifted_davidson failed: Produced "// &
                     "error for perturbed gradient in "// &
@@ -9626,7 +9659,7 @@ contains
                 0.0_rp, quadratic_context%grad, norm2(quadratic_context%grad), &
                 h_diag_stagnation, n_stagnation, obj_func_funptr, hess_x_funptr, &
                 settings, .false., state, solution_stagnation, solution_norm, mu, &
-                unresolved_step, error)
+                pred_func_diff, unresolved_step, error)
             if (error /= 0) then
                 write(stderr, *) "test_level_shifted_davidson failed: Produced "// &
                     "error for "// &
@@ -9653,10 +9686,11 @@ contains
                                              double_well_grad, double_well_h_diag)
         obj_func_funptr => double_well_obj_func
         hess_x_funptr => state_reading_hess_x
-        call level_shifted_davidson( &
-            func, double_well_grad, norm2(double_well_grad), double_well_h_diag, 2_ip, &
-            obj_func_funptr, hess_x_funptr, settings, .false., state, &
-            double_well_solution, solution_norm, mu, unresolved_step, error)
+        call level_shifted_davidson(func, double_well_grad, norm2(double_well_grad), &
+                                    double_well_h_diag, 2_ip, obj_func_funptr, &
+                                    hess_x_funptr, settings, .false., state, &
+                                    double_well_solution, solution_norm, mu, &
+                                    pred_func_diff, unresolved_step, error)
         if (error /= 0) then
             write(stderr, *) "test_level_shifted_davidson failed: Produced error "// &
                 "with a state of an earlier subproblem."
@@ -9718,7 +9752,7 @@ contains
             call level_shifted_davidson(func, grad, grad_norm, h_diag, n_param, &
                                         obj_func_funptr, hess_x_funptr, settings, &
                                         .false., state, solution, solution_norm, mu, &
-                                        unresolved_step, error)
+                                        pred_func_diff, unresolved_step, error)
             if (error /= 0) then
                 write(stderr, *) "test_level_shifted_davidson failed: Produced "// &
                     "error "//trim(case_name)//"."
@@ -9834,8 +9868,9 @@ contains
 
         type(solver_settings_type) :: settings
         type(solver_state_type), target :: state
-        real(rp) :: func, ratio, solution_norm, noise, shape_norm, &
-                    double_well_grad(2), double_well_h_diag(2), double_well_solution(2)
+        real(rp) :: func, ratio, solution_norm, pred_func_diff, ref_pred_func_diff, &
+                    noise, shape_norm, double_well_grad(2), double_well_h_diag(2), &
+                    double_well_solution(2)
         real(rp), dimension(n_param) :: grad, h_diag, metric, solution, &
                                         scaled_solution, residual
         integer(ip) :: i, i_case, error
@@ -9874,7 +9909,7 @@ contains
         state%n_obj_func = 0
         call truncated_conjugate_gradient( &
             func, grad, h_diag, n_param, obj_func_funptr, hess_x_funptr, settings, &
-            state, solution, solution_norm, unresolved_step, error)
+            state, solution, solution_norm, pred_func_diff, unresolved_step, error)
         if (error /= 0) then
             write(stderr, *) "test_truncated_conjugate_gradient failed: Produced "// &
                 "error near minimum."
@@ -9899,6 +9934,14 @@ contains
                 "minimum."
             test_truncated_conjugate_gradient = .false.
         end if
+        ref_pred_func_diff = dot_product(solution, &
+                                         grad + 0.5_rp * matmul(context%hess, solution))
+        if (.not. is_close(pred_func_diff, ref_pred_func_diff, &
+                           1e-8_rp * abs(ref_pred_func_diff))) then
+            write(stderr, *) "test_truncated_conjugate_gradient failed: Predicted "// &
+                "function change of the step wrong near minimum."
+            test_truncated_conjugate_gradient = .false.
+        end if
 
         ! run truncated conjugate gradient with a trust radius half as long as this
         ! solution, so that the step reaches the trust region boundary although the
@@ -9907,7 +9950,7 @@ contains
         state%trust_radius = 0.5_rp * metric_norm(solution, metric)
         call truncated_conjugate_gradient( &
             func, grad, h_diag, n_param, obj_func_funptr, hess_x_funptr, settings, &
-            state, solution, solution_norm, unresolved_step, error)
+            state, solution, solution_norm, pred_func_diff, unresolved_step, error)
         if (error /= 0) then
             write(stderr, *) "test_truncated_conjugate_gradient failed: Produced "// &
                 "error near minimum with trust radius shorter than step."
@@ -9935,7 +9978,8 @@ contains
             state%trust_radius = 0.4_rp
             call truncated_conjugate_gradient( &
                 func, grad, h_diag, n_param, obj_func_funptr, hess_x_funptr, settings, &
-                state, scaled_solution, solution_norm, unresolved_step, error)
+                state, scaled_solution, solution_norm, pred_func_diff, &
+                unresolved_step, error)
             if (error /= 0) then
                 write(stderr, *) "test_truncated_conjugate_gradient failed: "// &
                     "Produced error near minimum for user-defined preconditioner."
@@ -9964,7 +10008,7 @@ contains
             state%trust_radius = 10.0_rp
             call truncated_conjugate_gradient( &
                 func, grad, h_diag, n_param, obj_func_funptr, hess_x_funptr, settings, &
-                state, solution, solution_norm, unresolved_step, error)
+                state, solution, solution_norm, pred_func_diff, unresolved_step, error)
             if (error /= 0) then
                 write(stderr, *) "test_truncated_conjugate_gradient failed: "// &
                     "Produced error near minimum for interior solution in "// &
@@ -10008,7 +10052,7 @@ contains
             state%trust_radius = 0.4_rp
             call truncated_conjugate_gradient( &
                 func, grad, h_diag, n_param, obj_func_funptr, hess_x_funptr, settings, &
-                state, solution, solution_norm, unresolved_step, error)
+                state, solution, solution_norm, pred_func_diff, unresolved_step, error)
             if (error /= 0) then
                 write(stderr, *) "test_truncated_conjugate_gradient failed: "// &
                     "Produced error near saddle point for "// &
@@ -10054,7 +10098,7 @@ contains
         state%n_hess_x = 0
         call truncated_conjugate_gradient( &
             func, grad, h_diag, n_param, obj_func_funptr, hess_x_funptr, settings, &
-            state, solution, solution_norm, unresolved_step, error)
+            state, solution, solution_norm, pred_func_diff, unresolved_step, error)
         if (error /= error_hess_x + 1) then
             write(stderr, *) "test_truncated_conjugate_gradient failed: Error of "// &
                 "failing Hessian linear transformation not reported with its origin."
@@ -10077,7 +10121,7 @@ contains
             state%trust_radius = 10.0_rp
             call truncated_conjugate_gradient( &
                 func, grad, h_diag, n_param, obj_func_funptr, hess_x_funptr, settings, &
-                state, solution, solution_norm, unresolved_step, error)
+                state, solution, solution_norm, pred_func_diff, unresolved_step, error)
             if (i_case == 1 .and. &
                 (error /= 0 .or. fault_context%n_callback_calls(fault_obj_func) /= 2)) &
                 then
@@ -10111,7 +10155,7 @@ contains
         call truncated_conjugate_gradient(1.0_rp, quadratic_context%grad, h_diag, &
                                           n_param, obj_func_funptr, hess_x_funptr, &
                                           settings, state, solution, solution_norm, &
-                                          unresolved_step, error)
+                                          pred_func_diff, unresolved_step, error)
         if (error /= 0) then
             write(stderr, *) "test_truncated_conjugate_gradient failed: Produced "// &
                 "error when the objective function does not change."
@@ -10152,7 +10196,7 @@ contains
         call truncated_conjugate_gradient(0.0_rp, quadratic_context%grad, h_diag, &
                                           n_param, obj_func_funptr, hess_x_funptr, &
                                           settings, state, solution, solution_norm, &
-                                          unresolved_step, error)
+                                          pred_func_diff, unresolved_step, error)
         if (error /= 0 .or. .not. is_close(solution_norm, 0.7_rp) .or. &
             .not. is_at_most(norm2(solution + 0.7_rp * quadratic_context%grad), tol)) &
             then
@@ -10184,7 +10228,7 @@ contains
         call truncated_conjugate_gradient(0.0_rp, quadratic_context%grad, h_diag, &
                                           n_param, obj_func_funptr, hess_x_funptr, &
                                           settings, state, solution, solution_norm, &
-                                          unresolved_step, error)
+                                          pred_func_diff, unresolved_step, error)
         if (error /= 0 .or. state%n_obj_func < 2) then
             write(stderr, *) "test_truncated_conjugate_gradient failed: Step of "// &
                 "micro iterations stopped at their limit not rejected."
@@ -10211,7 +10255,7 @@ contains
         state%trust_radius = 10.0_rp
         call truncated_conjugate_gradient( &
             0.0_rp, grad, h_diag, n_param, obj_func_funptr, hess_x_funptr, settings, &
-            state, solution, solution_norm, unresolved_step, error)
+            state, solution, solution_norm, pred_func_diff, unresolved_step, error)
         if (error /= 0) then
             write(stderr, *) "test_truncated_conjugate_gradient failed: Produced "// &
                 "error for perturbed gradient."
@@ -10249,7 +10293,7 @@ contains
         state%trust_radius = 1e15_rp
         call truncated_conjugate_gradient( &
             0.0_rp, grad, h_diag, n_param, obj_func_funptr, hess_x_funptr, settings, &
-            state, solution, solution_norm, unresolved_step, error)
+            state, solution, solution_norm, pred_func_diff, unresolved_step, error)
         if (error /= 0 .or. .not. is_at_most(norm2(solution + 0.5_rp * grad), tol)) then
             write(stderr, *) "test_truncated_conjugate_gradient failed: Newton "// &
                 "step not reached with a strongly shrinking preconditioner."
@@ -10271,7 +10315,7 @@ contains
         call truncated_conjugate_gradient(0.5_rp, quadratic_context%grad, h_diag, &
                                           n_param, obj_func_funptr, hess_x_funptr, &
                                           settings, state, solution, solution_norm, &
-                                          unresolved_step, error)
+                                          pred_func_diff, unresolved_step, error)
         if (error /= 1) then
             write(stderr, *) "test_truncated_conjugate_gradient failed: Did not "// &
                 "report an objective function which is infinite at every step."
@@ -10290,10 +10334,10 @@ contains
                                              double_well_grad, double_well_h_diag)
         obj_func_funptr => double_well_obj_func
         hess_x_funptr => double_well_hess_x
-        call truncated_conjugate_gradient(func, double_well_grad, double_well_h_diag, &
-                                          2_ip, obj_func_funptr, hess_x_funptr, &
-                                          settings, state, double_well_solution, &
-                                          solution_norm, unresolved_step, error)
+        call truncated_conjugate_gradient( &
+            func, double_well_grad, double_well_h_diag, 2_ip, obj_func_funptr, &
+            hess_x_funptr, settings, state, double_well_solution, solution_norm, &
+            pred_func_diff, unresolved_step, error)
         if (error /= 0) then
             write(stderr, *) "test_truncated_conjugate_gradient failed: Produced "// &
                 "error with a state of an earlier subproblem."
@@ -10319,8 +10363,9 @@ contains
              "on the trust region boundary", "without curvature"]
         type(solver_settings_type) :: settings
         type(solver_state_type), target :: state
-        real(rp) :: func, lambda, ratio, solution_norm, noise, trust_radius, &
-                    double_well_grad(2), double_well_h_diag(2), double_well_solution(2)
+        real(rp) :: func, lambda, ratio, solution_norm, pred_func_diff, &
+                    ref_pred_func_diff, noise, trust_radius, double_well_grad(2), &
+                    double_well_h_diag(2), double_well_solution(2)
         real(rp), dimension(n_param) :: grad, h_diag, metric, solution, &
                                         scaled_solution, accepted_solution, residual
         integer(ip) :: i_case, i_region, i_restart, n_hess_x_ref, error
@@ -10368,7 +10413,8 @@ contains
         state%n_obj_func = 0
         call generalized_lanczos_trust_region( &
             func, grad, h_diag, n_param, obj_func_funptr, hess_x_funptr, settings, &
-            .false., state, solution, solution_norm, lambda, unresolved_step, error)
+            .false., state, solution, solution_norm, lambda, pred_func_diff, &
+            unresolved_step, error)
         if (error /= 0) then
             write(stderr, *) "test_generalized_lanczos_trust_region failed: "// &
                 "Produced error near minimum."
@@ -10407,6 +10453,14 @@ contains
                 "Relative residual wrong near minimum."
             test_generalized_lanczos_trust_region = .false.
         end if
+        ref_pred_func_diff = dot_product(solution, &
+                                         grad + 0.5_rp * matmul(context%hess, solution))
+        if (.not. is_close(pred_func_diff, ref_pred_func_diff, &
+                           1e-8_rp * abs(ref_pred_func_diff))) then
+            write(stderr, *) "test_generalized_lanczos_trust_region failed: "// &
+                "Predicted function change of the step wrong near minimum."
+            test_generalized_lanczos_trust_region = .false.
+        end if
 
         ! run generalized Lanczos trust region with a trust radius half as long as this
         ! solution, so that the step reaches the trust region boundary although the
@@ -10418,7 +10472,8 @@ contains
         state%trust_radius = 0.5_rp * metric_norm(solution, metric)
         call generalized_lanczos_trust_region( &
             func, grad, h_diag, n_param, obj_func_funptr, hess_x_funptr, settings, &
-            .false., state, solution, solution_norm, lambda, unresolved_step, error)
+            .false., state, solution, solution_norm, lambda, pred_func_diff, &
+            unresolved_step, error)
         if (error /= 0) then
             write(stderr, *) "test_generalized_lanczos_trust_region failed: "// &
                 "Produced error near minimum with trust radius shorter than step."
@@ -10465,7 +10520,7 @@ contains
             call generalized_lanczos_trust_region( &
                 func, grad, h_diag, n_param, obj_func_funptr, hess_x_funptr, settings, &
                 .false., state, scaled_solution, solution_norm, lambda, &
-                unresolved_step, error)
+                pred_func_diff, unresolved_step, error)
             if (error /= 0) then
                 write(stderr, *) "test_generalized_lanczos_trust_region failed: "// &
                     "Produced error near minimum for user-defined preconditioner."
@@ -10502,7 +10557,8 @@ contains
             context%n_hess_x_calls = 0
             call generalized_lanczos_trust_region( &
                 func, grad, h_diag, n_param, obj_func_funptr, hess_x_funptr, settings, &
-                .false., state, solution, solution_norm, lambda, unresolved_step, error)
+                .false., state, solution, solution_norm, lambda, pred_func_diff, &
+                unresolved_step, error)
             if (error /= 0) then
                 write(stderr, *) "test_generalized_lanczos_trust_region failed: "// &
                     "Produced error near saddle point for "// &
@@ -10558,7 +10614,8 @@ contains
         state%trust_radius = 10.0_rp
         call generalized_lanczos_trust_region( &
             func, grad, h_diag, n_param, obj_func_funptr, hess_x_funptr, settings, &
-            .false., state, solution, solution_norm, lambda, unresolved_step, error)
+            .false., state, solution, solution_norm, lambda, pred_func_diff, &
+            unresolved_step, error)
         if (error /= error_obj_func + 1) then
             write(stderr, *) "test_generalized_lanczos_trust_region failed: Did "// &
                 "not report the error of the objective function failing after the "// &
@@ -10601,7 +10658,7 @@ contains
                 call generalized_lanczos_trust_region( &
                     func, grad, h_diag, n_param, obj_func_funptr, hess_x_funptr, &
                     settings, .false., state, solution, solution_norm, lambda, &
-                    unresolved_step, error)
+                    pred_func_diff, unresolved_step, error)
                 if (i_case == 1) then
                     accepted_solution = solution
                     n_hess_x_ref = fault_context%n_callback_calls(fault_hess_x)
@@ -10665,7 +10722,8 @@ contains
         state%trust_radius = 10.0_rp
         call generalized_lanczos_trust_region( &
             func, grad, h_diag, n_param, obj_func_funptr, hess_x_funptr, settings, &
-            .false., state, solution, solution_norm, lambda, unresolved_step, error)
+            .false., state, solution, solution_norm, lambda, pred_func_diff, &
+            unresolved_step, error)
         if (error /= 0 .or. state%micro_iteration <= settings%n_micro .or. &
             recording_context%obj_func_zero_step) then
             write(stderr, *) "test_generalized_lanczos_trust_region failed: New "// &
@@ -10692,7 +10750,7 @@ contains
         call generalized_lanczos_trust_region( &
             1.0_rp, quadratic_context%grad, h_diag, n_param, obj_func_funptr, &
             hess_x_funptr, settings, .false., state, solution, solution_norm, lambda, &
-            unresolved_step, error)
+            pred_func_diff, unresolved_step, error)
         if (error /= 0) then
             write(stderr, *) "test_generalized_lanczos_trust_region failed: "// &
                 "Produced error when the objective function does not change."
@@ -10731,7 +10789,7 @@ contains
         call generalized_lanczos_trust_region( &
             func, refresh_context%grad, h_diag, n_param, obj_func_funptr, &
             hess_x_funptr, settings, .false., state, solution, solution_norm, lambda, &
-            unresolved_step, error)
+            pred_func_diff, unresolved_step, error)
         if (error /= 0) then
             write(stderr, *) "test_generalized_lanczos_trust_region failed: "// &
                 "Produced error after rejected step."
@@ -10779,7 +10837,7 @@ contains
             call generalized_lanczos_trust_region( &
                 0.0_rp, grad, h_diag, n_param, obj_func_funptr, hess_x_funptr, &
                 settings, local_region, state, solution, solution_norm, lambda, &
-                unresolved_step, error)
+                pred_func_diff, unresolved_step, error)
             if (error /= 0) then
                 write(stderr, *) "test_generalized_lanczos_trust_region failed: "// &
                     "Produced error for perturbed gradient in "//trim(region_name)// &
@@ -10816,7 +10874,8 @@ contains
         state%trust_radius = 10.0_rp
         call generalized_lanczos_trust_region( &
             func, grad, h_diag, n_param, obj_func_funptr, hess_x_funptr, settings, &
-            .false., state, solution, solution_norm, lambda, unresolved_step, error)
+            .false., state, solution, solution_norm, lambda, pred_func_diff, &
+            unresolved_step, error)
         if (error /= 0 .or. &
             .not. is_at_most(state%relative_residual, settings%global_red_factor) .or. &
             .not. is_above(state%relative_residual, settings%local_red_factor)) then
@@ -10844,7 +10903,8 @@ contains
         state%trust_radius = 1e15_rp
         call generalized_lanczos_trust_region( &
             0.0_rp, grad, h_diag, n_param, obj_func_funptr, hess_x_funptr, settings, &
-            .false., state, solution, solution_norm, lambda, unresolved_step, error)
+            .false., state, solution, solution_norm, lambda, pred_func_diff, &
+            unresolved_step, error)
         if (error /= 0 .or. .not. is_at_most(norm2(solution + 0.5_rp * grad), tol)) then
             write(stderr, *) "test_generalized_lanczos_trust_region failed: Newton "// &
                 "step not reached with a strongly shrinking preconditioner."
@@ -10866,7 +10926,7 @@ contains
         call generalized_lanczos_trust_region( &
             0.5_rp, quadratic_context%grad, h_diag, n_param, obj_func_funptr, &
             hess_x_funptr, settings, .false., state, solution, solution_norm, lambda, &
-            unresolved_step, error)
+            pred_func_diff, unresolved_step, error)
         if (error /= 1) then
             write(stderr, *) "test_generalized_lanczos_trust_region failed: Did "// &
                 "not report an objective function which is infinite at every step."
@@ -10888,7 +10948,7 @@ contains
         call generalized_lanczos_trust_region( &
             func, double_well_grad, double_well_h_diag, 2_ip, obj_func_funptr, &
             hess_x_funptr, settings, .false., state, double_well_solution, &
-            solution_norm, lambda, unresolved_step, error)
+            solution_norm, lambda, pred_func_diff, unresolved_step, error)
         if (error /= 0) then
             write(stderr, *) "test_generalized_lanczos_trust_region failed: "// &
                 "Produced error with a state of an earlier subproblem."
@@ -11268,6 +11328,138 @@ contains
         end if
 
     end function test_gradient_changes_are_noise
+
+    logical(c_bool) function test_judge_unresolved_step() bind(C)
+        !
+        ! this function tests the subroutine which judges a step whose function change
+        ! can not be resolved by the gradients at both of its ends
+        !
+        use opentrustregion_core, only: &
+            solver_settings_type, judge_unresolved_step, trust_radius_shrink_ratio, &
+            trust_radius_expand_ratio, trust_radius_shrink_factor, &
+            trust_radius_expand_factor, function_unchanged_warning_msg
+
+        ! cases with the reason for the trust radius, the norm of the step, the ratio
+        ! of the estimated to the predicted function change, whether the step
+        ! decreases the estimated function value, and the expected trust radius, for a
+        ! starting trust radius of one
+        character(len=*), parameter :: case_names(7) = [ &
+            character(len=47) :: "ratio is too small", "ratio is too small at the "// &
+            "trust region boundary", "ratio is acceptable", "ratio is too large at "// &
+            "the trust region boundary", "ratio is too large within the trust region", &
+            "estimated change is an increase", "both changes are increases"]
+        real(rp), parameter :: &
+            case_step_norms(7) = &
+                [0.5_rp, 1.0_rp, 0.5_rp, 1.0_rp, 0.5_rp, 0.5_rp, 0.5_rp], &
+            case_ratios(7) = [0.9_rp * trust_radius_shrink_ratio, &
+                              0.9_rp * trust_radius_shrink_ratio, 0.5_rp * &
+                              (trust_radius_shrink_ratio + trust_radius_expand_ratio), &
+                              1.1_rp * trust_radius_expand_ratio, &
+                              1.1_rp * trust_radius_expand_ratio, -1.0_rp, &
+                              1.1_rp * trust_radius_expand_ratio], &
+            case_trust_radii(7) = [ &
+                0.5_rp * trust_radius_shrink_factor, trust_radius_shrink_factor, &
+                1.0_rp, trust_radius_expand_factor, 1.0_rp, 0.5_rp * &
+                trust_radius_shrink_factor, 0.5_rp * trust_radius_shrink_factor]
+        logical, parameter :: case_descent(7) = &
+            [.true., .true., .true., .true., .true., .false., .false.]
+
+        real(rp), parameter :: short_step = sqrt(epsilon(1.0_rp)), grad_change = 1e-3_rp
+        real(rp) :: last_grad(n_param), grad(n_param), step(n_param), &
+                    last_step(n_param), last_grad_diff(n_param), est_func_diff
+        type(solver_state_type) :: state
+        type(solver_settings_type) :: settings
+        type(test_context_type), target :: context
+        integer(ip) :: i
+        logical :: last_step_unresolved
+
+        ! assume tests pass
+        test_judge_unresolved_step = .true.
+
+        ! setup settings object
+        call setup_settings(settings, context)
+
+        ! the gradient at the end of every step is three times that at its start, so
+        ! that only the mean of both gradients estimates the function change
+        call random_number(last_grad)
+        grad = 3.0_rp * last_grad
+
+        ! check for every case of a step after a resolved one whether the trust radius
+        ! is reduced, kept or expanded, without maximum precision being reached, and
+        ! that the step and its gradient change are kept
+        do i = 1, size(case_names)
+            step = merge(-1.0_rp, 1.0_rp, case_descent(i)) * case_step_norms(i) * &
+                   (last_grad + grad) / norm2(last_grad + grad)
+            est_func_diff = 0.5_rp * dot_product(step, last_grad + grad)
+            state%trust_radius = 1.0_rp
+            state%max_precision_reached = .false.
+            last_step = 0.0_rp
+            last_grad_diff = 0.0_rp
+            call judge_unresolved_step(step, case_step_norms(i), last_grad, grad, &
+                                       est_func_diff / case_ratios(i), .false., &
+                                       settings, state, last_step, last_grad_diff)
+            if (.not. is_close(state%trust_radius, case_trust_radii(i))) then
+                write(stderr, *) "test_judge_unresolved_step failed: Trust radius "// &
+                    "incorrect when "//trim(case_names(i))//"."
+                test_judge_unresolved_step = .false.
+            end if
+            if (state%max_precision_reached) then
+                write(stderr, *) "test_judge_unresolved_step failed: Maximum "// &
+                    "precision reached when "//trim(case_names(i))//"."
+                test_judge_unresolved_step = .false.
+            end if
+            if (.not. all(is_close(last_step, step, 0.0_rp)) .or. &
+                .not. all(is_close(last_grad_diff, grad - last_grad, 0.0_rp))) then
+                write(stderr, *) "test_judge_unresolved_step failed: Step or its "// &
+                    "gradient change not kept when "//trim(case_names(i))//"."
+                test_judge_unresolved_step = .false.
+            end if
+        end do
+
+        ! steps as long as sqrt(eps) along different unit vectors whose gradient
+        ! changes both point along the first are judged as rounding noise after an
+        ! unresolved step, which reaches maximum precision with a warning and leaves
+        ! the trust radius, but not after a resolved step
+        do i = 1, 2
+            last_step_unresolved = i == 1
+            step = 0.0_rp
+            step(1) = short_step
+            last_step = 0.0_rp
+            last_step(2) = short_step
+            last_grad_diff = 0.0_rp
+            last_grad_diff(1) = grad_change
+            last_grad = 0.0_rp
+            grad = last_grad_diff
+            state%trust_radius = 1.0_rp
+            state%max_precision_reached = .false.
+            context%log_message = ""
+            call judge_unresolved_step(step, short_step, last_grad, grad, -1.0_rp, &
+                                       last_step_unresolved, settings, state, &
+                                       last_step, last_grad_diff)
+            if (last_step_unresolved) then
+                if (.not. state%max_precision_reached .or. index( &
+                    context%log_message, " "//function_unchanged_warning_msg) == 0) then
+                    write(stderr, *) "test_judge_unresolved_step failed: Maximum "// &
+                        "precision not reached with a warning when the gradient "// &
+                        "changes are rounding noise."
+                    test_judge_unresolved_step = .false.
+                end if
+                if (.not. is_close(state%trust_radius, 1.0_rp, 0.0_rp)) then
+                    write(stderr, *) "test_judge_unresolved_step failed: Trust "// &
+                        "radius modified at maximum precision."
+                    test_judge_unresolved_step = .false.
+                end if
+            else if ( &
+                state%max_precision_reached .or. &
+                index(context%log_message, " "//function_unchanged_warning_msg) /= 0) &
+                then
+                write(stderr, *) "test_judge_unresolved_step failed: Gradient "// &
+                    "changes judged after a resolved step."
+                test_judge_unresolved_step = .false.
+            end if
+        end do
+
+    end function test_judge_unresolved_step
 
     logical(c_bool) function test_init_defaults() bind(C)
         !

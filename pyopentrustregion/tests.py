@@ -120,6 +120,7 @@ fortran_tests = {
         "invoke_project",
         "invoke_update_orbs",
         "jacobi_davidson_correction",
+        "judge_unresolved_step",
         "level_shifted_davidson",
         "level_shifted_diag_precond",
         "lowest_h_diag_unit_vectors",
