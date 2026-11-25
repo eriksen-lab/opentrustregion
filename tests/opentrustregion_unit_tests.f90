@@ -96,18 +96,15 @@ module opentrustregion_unit_tests
 
     ! define type for the host context of the Hartmann 6D function which additionally
     ! records whether the objective function was evaluated without displacement,
-    ! whether the Hessian was applied to the normalized gradient, the last
-    ! displacement passed to the orbital update and, once the records are allocated,
-    ! the displacements the orbital update receives and the gradients it returns, one
-    ! column per call, which names the output of the orbital update which a mock
-    ! returns as not finite, with the value it returns there, and which shifts the
-    ! function by a constant, which coarsens the resolution of its changes while
-    ! leaving the gradient exact
+    ! whether the Hessian was applied to the normalized gradient and the last
+    ! displacement passed to the orbital update, which names the output of the orbital
+    ! update which a mock returns as not finite, with the value it returns there, and
+    ! which shifts the function by a constant, which coarsens the resolution of its
+    ! changes while leaving the gradient exact
     type, extends(hartmann6d_context_type) :: hartmann6d_recording_context_type
         logical :: obj_func_zero_step = .false., hess_x_normalized_grad = .false.
         real(rp) :: last_delta_vars(n_param) = 0.0_rp, non_finite_value = 0.0_rp, &
                     func_shift = 0.0_rp
-        real(rp), allocatable :: steps(:, :), grads(:, :)
         character(len=18) :: non_finite_output = ""
     end type
 
@@ -201,19 +198,20 @@ module opentrustregion_unit_tests
         real(rp) :: vars(2) = 0.0_rp, first_step(2) = 0.0_rp
     end type
 
-    ! stiffness K, flatness eps and shift of the curved valley
-    ! 1/2 K (x - y^2)^2 + 1/2 eps y^2 + shift, whose shift is so large that no function
-    ! change near its minimum at the origin can be resolved
-    real(rp), parameter :: valley_stiffness = 1e2_rp, valley_flatness = 1e-2_rp, &
-                           valley_shift = 1e10_rp
+    ! curvature h, third derivative t and shift of the cubic 1/2 h x^2 + t/6 x^3 +
+    ! 1/2 z^2 + shift, whose shift is so large that no function change near its
+    ! minimum at the origin can be resolved, and the curvature of the fixed model of
+    ! its Hessian along x, which is smaller than h, so that every Newton step of the
+    ! model overshoots the minimum
+    real(rp), parameter :: cubic_curvature = 1e-2_rp, cubic_third_derivative = 1.0_rp, &
+                           cubic_shift = 1e10_rp, cubic_model_curvature = 6e-3_rp
 
     ! define type for the host context handed to the mock callback functions of the
-    ! curved valley, whose floor x = y^2 is flat along y while a step along it changes
-    ! the gradient mostly across it, and whose Hessian linear transformation applies
-    ! the fixed positive-definite model diag(K, 4 eps), which, like an approximate
-    ! Hessian, converges only linearly along the floor, and which holds its current
-    ! variables
-    type, extends(test_context_type) :: valley_context_type
+    ! cubic, whose Hessian linear transformation applies the fixed model
+    ! diag(cubic_model_curvature, 1), so that consecutive long steps across the
+    ! minimum see secant curvatures that differ by the third derivative, and which
+    ! holds its current variables
+    type, extends(test_context_type) :: cubic_context_type
         real(rp) :: vars(2) = 0.0_rp
     end type
 
@@ -1024,16 +1022,10 @@ contains
         h_diag = [(state%hess(i, i), i=1, size(h_diag))]
         hess_x_funptr => hess_x_fun
 
-        ! shift function value and record displacement and gradient
+        ! shift function value
         select type (state)
         class is (hartmann6d_recording_context_type)
             func = func + state%func_shift
-            if (allocated(state%grads)) then
-                state%steps = reshape([state%steps, delta_vars], &
-                                      [n_param, size(state%steps, 2) + 1])
-                state%grads = reshape([state%grads, grad], &
-                                      [n_param, size(state%grads, 2) + 1])
-            end if
         end select
 
     end subroutine update_orbs
@@ -2156,39 +2148,38 @@ contains
 
     end function half_step_obj_func
 
-    function valley_func(vars) result(f)
+    function cubic_func(vars) result(f)
         !
-        ! this function returns the shifted curved valley at the given variables
+        ! this function returns the shifted cubic at the given variables
         !
         real(rp), intent(in) :: vars(2)
         real(rp) :: f
 
-        f = 0.5_rp * valley_stiffness * (vars(1) - vars(2)**2)**2 + &
-            0.5_rp * valley_flatness * vars(2)**2 + valley_shift
+        f = 0.5_rp * cubic_curvature * vars(1)**2 + cubic_third_derivative / 6.0_rp * &
+            vars(1)**3 + 0.5_rp * vars(2)**2 + cubic_shift
 
-    end function valley_func
+    end function cubic_func
 
-    function valley_gradient(vars) result(grad)
+    function cubic_gradient(vars) result(grad)
         !
-        ! this function returns the gradient of the curved valley at the given variables
+        ! this function returns the gradient of the cubic at the given variables
         !
         real(rp), intent(in) :: vars(2)
         real(rp) :: grad(2)
 
-        grad = [valley_stiffness * (vars(1) - vars(2)**2), &
-                -2.0_rp * valley_stiffness * vars(2) * (vars(1) - vars(2)**2) + &
-                valley_flatness * vars(2)]
+        grad = [cubic_curvature * vars(1) + 0.5_rp * cubic_third_derivative * &
+                vars(1)**2, vars(2)]
 
-    end function valley_gradient
+    end function cubic_gradient
 
-    function resolve_valley_context(context, error) result(state)
+    function resolve_cubic_context(context, error) result(state)
         !
-        ! this function returns the context of the curved valley handed to a mock
-        ! callback function and an error if no such context was handed over
+        ! this function returns the context of the cubic handed to a mock callback
+        ! function and an error if no such context was handed over
         !
         class(*), intent(in), pointer :: context
         integer(ip), intent(out) :: error
-        class(valley_context_type), pointer :: state
+        class(cubic_context_type), pointer :: state
 
         ! initialize error flag
         error = 0
@@ -2197,7 +2188,7 @@ contains
         state => null()
         if (associated(context)) then
             select type (context)
-            class is (valley_context_type)
+            class is (cubic_context_type)
                 state => context
             end select
         end if
@@ -2205,12 +2196,12 @@ contains
         ! report missing test context
         if (.not. associated(state)) error = missing_context_error
 
-    end function resolve_valley_context
+    end function resolve_cubic_context
 
-    subroutine valley_model_hess_x(x, hess_x, error, context)
+    subroutine cubic_model_hess_x(x, hess_x, error, context)
         !
-        ! this subroutine applies the fixed positive-definite model diag(K, 4 eps) of
-        ! the Hessian of the curved valley
+        ! this subroutine applies the fixed model diag(cubic_model_curvature, 1) of the
+        ! Hessian of the cubic
         !
         use test_reference, only: check_host_context
 
@@ -2223,15 +2214,15 @@ contains
         call check_host_context(context)
 
         error = 0
-        hess_x = [valley_stiffness, 4.0_rp * valley_flatness] * x
+        hess_x = [cubic_model_curvature, 1.0_rp] * x
 
-    end subroutine valley_model_hess_x
+    end subroutine cubic_model_hess_x
 
-    subroutine valley_update_orbs(delta_vars, func, grad, h_diag, hess_x_funptr, &
-                                  error, context)
+    subroutine cubic_update_orbs(delta_vars, func, grad, h_diag, hess_x_funptr, error, &
+                                 context)
         !
-        ! this subroutine describes the orbital update of the curved valley, which
-        ! returns the fixed model of its Hessian
+        ! this subroutine describes the orbital update of the cubic, which returns the
+        ! fixed model of its Hessian
         !
         use opentrustregion_core, only: hess_x_type
         use test_reference, only: check_host_context
@@ -2243,13 +2234,13 @@ contains
         integer(ip), intent(out) :: error
         class(*), intent(in), pointer :: context
 
-        class(valley_context_type), pointer :: state
+        class(cubic_context_type), pointer :: state
 
         ! check host context
         call check_host_context(context)
 
-        ! get curved valley state
-        state => resolve_valley_context(context, error)
+        ! get cubic state
+        state => resolve_cubic_context(context, error)
         if (error /= 0) return
 
         ! update variables
@@ -2257,17 +2248,16 @@ contains
 
         ! evaluate function, calculate gradient and model Hessian diagonal and define
         ! the model Hessian linear transformation
-        func = valley_func(state%vars)
-        grad = valley_gradient(state%vars)
-        h_diag = [valley_stiffness, 4.0_rp * valley_flatness]
-        hess_x_funptr => valley_model_hess_x
+        func = cubic_func(state%vars)
+        grad = cubic_gradient(state%vars)
+        h_diag = [cubic_model_curvature, 1.0_rp]
+        hess_x_funptr => cubic_model_hess_x
 
-    end subroutine valley_update_orbs
+    end subroutine cubic_update_orbs
 
-    function valley_obj_func(delta_vars, error, context) result(func)
+    function cubic_obj_func(delta_vars, error, context) result(func)
         !
-        ! this function describes the objective function evaluation for the curved
-        ! valley
+        ! this function describes the objective function evaluation for the cubic
         !
         use test_reference, only: check_host_context
 
@@ -2276,21 +2266,21 @@ contains
         class(*), intent(in), pointer :: context
         real(rp) :: func
 
-        class(valley_context_type), pointer :: state
+        class(cubic_context_type), pointer :: state
 
-        ! initialize result in case the curved valley state is missing
+        ! initialize result in case the cubic state is missing
         func = 0.0_rp
 
         ! check host context
         call check_host_context(context)
 
-        ! get curved valley state
-        state => resolve_valley_context(context, error)
+        ! get cubic state
+        state => resolve_cubic_context(context, error)
         if (error /= 0) return
 
-        func = valley_func(state%vars + delta_vars)
+        func = cubic_func(state%vars + delta_vars)
 
-    end function valley_obj_func
+    end function cubic_obj_func
 
     function bracket_obj_func(delta_vars, error, context) result(func)
         !
@@ -2890,7 +2880,7 @@ contains
             error_update_orbs, error_conv_check, error_obj_func, error_hess_x, &
             error_solver, error_precond, error_project, error_get_extra_trial_vectors, &
             error_precond_pd, error_approx_hess_x, subsystem_solver_options, &
-            error_stability_check, function_unchanged_warning_msg, secant_asymm_thres
+            error_stability_check, function_unchanged_warning_msg
 
         real(rp), parameter :: var_thres = 1e-4_rp
         integer(ip) :: error, i_solver, i_case, callback, i_call, &
@@ -2914,13 +2904,11 @@ contains
         type(hartmann6d_recording_context_type), target :: context
         type(double_well_context_type), target :: double_well_context
         type(half_step_context_type), target :: half_step_context
-        type(valley_context_type), target :: valley_context
         type(double_well_state_context_type), target :: state_context
+        type(cubic_context_type), target :: cubic_context
         type(solver_state_type), target :: state
         type(solver_state_type) :: explicit_state
         integer(ip) :: n_updates, i_update
-        real(rp) :: step_last_grad_diff, last_step_grad_diff, secant_asymm, &
-                    secant_asymm_bound
         real(rp), allocatable :: step_norms(:)
         character(len=60) :: case_name
 
@@ -3060,9 +3048,8 @@ contains
         ! actual and the predicted change of every step, including the rounding errors
         ! of the function, lie far below the resolution of the objective function and
         ! the solver takes these steps without the line search, which the function
-        ! values along them can not guide, as long as consecutive steps change the
-        ! exact gradient as a symmetric Hessian does, until rounding noise dominates
-        ! the gradient changes
+        ! values along them can not guide, until their gradient changes are rounding
+        ! noise
         context%vars = minimum1
         context%func_shift = 1e3_rp
         call setup_settings(settings, context)
@@ -3070,15 +3057,12 @@ contains
         settings%line_search = .true.
 
         ! run solver, check that it still returns without error while flagging this in
-        ! the state with a warning, that it took two steps, that the products of each
-        ! step with the gradient change of the step before it and of the step before
-        ! it with its gradient change agree for every pair of steps but the last, for
-        ! which they do not, that the line search, which first evaluates the objective
-        ! function without a step, is not performed and that the reported number of
-        ! orbital updates agrees with the calls
+        ! the state with a warning, that it took two steps, whose gradient changes are
+        ! compared, that the line search, which first evaluates the objective function
+        ! without a step, is not performed and that the reported number of orbital
+        ! updates agrees with the calls
         context%n_update_orbs_calls = 0
         context%obj_func_zero_step = .false.
-        allocate(context%steps(n_param, 0), context%grads(n_param, 0))
         call solver(update_orbs_funptr, obj_func_funptr, n_param, error, settings, &
                     state)
         context%func_shift = 0.0_rp
@@ -3097,43 +3081,11 @@ contains
                 "precision was reached."
             test_solver = .false.
         end if
-        n_updates = size(context%grads, 2)
-        if (n_updates < 3) then
+        if (state%n_update_orbs < 3) then
             write(stderr, *) "test_solver failed: Fewer than two steps taken whose "// &
                 "function change can not be resolved."
             test_solver = .false.
-        else
-            do i_update = 3, n_updates
-                step_last_grad_diff = dot_product( &
-                    context%steps(:, i_update), &
-                    context%grads(:, i_update - 1) - context%grads(:, i_update - 2))
-                last_step_grad_diff = dot_product( &
-                    context%steps(:, i_update - 1), &
-                    context%grads(:, i_update) - context%grads(:, i_update - 1))
-                secant_asymm = sqrt(real(n_param, kind=rp)) * &
-                               abs(step_last_grad_diff - last_step_grad_diff)
-                secant_asymm_bound = secant_asymm_thres * ( &
-                    norm2(context%steps(:, i_update)) * norm2( &
-                        context%grads(:, i_update - 1) - &
-                        context%grads(:, i_update - 2)) + &
-                    norm2(context%steps(:, i_update - 1)) * &
-                    norm2(context%grads(:, i_update) - context%grads(:, i_update - 1)))
-                if (i_update < n_updates .and. &
-                    .not. is_below(secant_asymm, secant_asymm_bound)) then
-                    write(stderr, *) "test_solver failed: Continued after two "// &
-                        "steps whose function change can not be resolved changed "// &
-                        "the gradient in ways no symmetric Hessian explains."
-                    test_solver = .false.
-                else if (i_update == n_updates .and. &
-                         .not. is_at_least(secant_asymm, secant_asymm_bound)) then
-                    write(stderr, *) "test_solver failed: Maximum precision "// &
-                        "reached although the last two steps changed the gradient "// &
-                        "as a symmetric Hessian does."
-                    test_solver = .false.
-                end if
-            end do
         end if
-        deallocate(context%steps, context%grads)
         if (context%obj_func_zero_step) then
             write(stderr, *) "test_solver failed: Line search performed along a "// &
                 "step whose function change can not be resolved."
@@ -3708,35 +3660,33 @@ contains
             test_solver = .false.
         end if
 
-        ! minimize the shifted curved valley from the point (1e-4, 1e-2) of its floor
-        ! with its fixed model Hessian and a tight gradient criterion, so that every
-        ! step, whose function change can not be resolved, moves along the flat floor,
-        ! where the curvature along the steps nearly vanishes, so that terms of third
-        ! order make the products of each step with the gradient change of the other
-        ! differ by a large fraction of their magnitudes, while the gradient changes,
-        ! which point mostly across the floor, still agree with a symmetric Hessian
-        ! relative to their norms, and check that the solver converges instead of
-        ! stopping at maximum precision
+        ! minimize the shifted cubic from (1e-2, 0) with its fixed model Hessian and a
+        ! tight gradient criterion, so that every step, whose function change can not
+        ! be resolved, overshoots the minimum and consecutive steps of about 1e-2 see
+        ! secant curvatures that differ by the third derivative, which breaks the
+        ! symmetry of their gradient changes far more than rounding does, and check
+        ! that the solver, which judges only steps no longer than sqrt(eps) by this
+        ! symmetry, converges instead of stopping at maximum precision
         settings = solver_settings_type()
         settings%grad_noise = .false.
         settings%n_random_trial_vectors = 0
         settings%n_extra_trial_vectors = 0
         settings%conv_tol = 1e-10_rp
-        settings%context => valley_context
-        valley_context%vars = [1e-4_rp, 1e-2_rp]
-        update_orbs_funptr => valley_update_orbs
-        obj_func_funptr => valley_obj_func
+        settings%context => cubic_context
+        cubic_context%vars = [1e-2_rp, 0.0_rp]
+        update_orbs_funptr => cubic_update_orbs
+        obj_func_funptr => cubic_obj_func
         call solver(update_orbs_funptr, obj_func_funptr, 2_ip, error, settings, state)
         if (error /= 0) then
-            write(stderr, *) "test_solver failed: Produced error along the flat "// &
-                "floor of the curved valley."
+            write(stderr, *) "test_solver failed: Produced error for long steps "// &
+                "whose function change can not be resolved."
             test_solver = .false.
         end if
-        if (.not. is_below(norm2(valley_gradient(valley_context%vars)) / sqrt(2.0_rp), &
+        if (.not. is_below(norm2(cubic_gradient(cubic_context%vars)) / sqrt(2.0_rp), &
                            settings%conv_tol) .or. state%max_precision_reached) then
-            write(stderr, *) "test_solver failed: Did not converge along the flat "// &
-                "floor of the curved valley when the function changes of the steps "// &
-                "can not be resolved."
+            write(stderr, *) "test_solver failed: Did not converge along long "// &
+                "steps whose function change can not be resolved and whose "// &
+                "gradient changes break the symmetry by terms of third order."
             test_solver = .false.
         end if
 
@@ -11256,6 +11206,68 @@ contains
         end do
 
     end function test_accept_trust_region_step
+
+    logical(c_bool) function test_gradient_changes_are_noise() bind(C)
+        !
+        ! this function tests the function which judges whether the gradient changes
+        ! of two consecutive steps are rounding noise
+        !
+        use opentrustregion_core, only: gradient_changes_are_noise
+
+        real(rp), parameter :: max_step = sqrt(epsilon(1.0_rp)), grad_change = 1e-3_rp
+        real(rp) :: hess(n_param, n_param), step(n_param), last_step(n_param), &
+                    unit_vecs(n_param, 2)
+
+        ! assume tests pass
+        test_gradient_changes_are_noise = .true.
+
+        ! gradient changes of a symmetric Hessian along short steps are no noise
+        hess = generate_random_symm_matrix(n_param)
+        call random_number(step)
+        call random_number(last_step)
+        step = 1e-9_rp * step / norm2(step)
+        last_step = 1e-9_rp * last_step / norm2(last_step)
+        if (gradient_changes_are_noise(step, last_step, matmul(hess, step), &
+                                       matmul(hess, last_step))) then
+            write(stderr, *) "test_gradient_changes_are_noise failed: Gradient "// &
+                "changes of a symmetric Hessian judged as noise."
+            test_gradient_changes_are_noise = .false.
+        end if
+
+        ! steps along different unit vectors whose gradient changes both point along
+        ! the first, so that only one of the products s_k^T y_(k-1) and
+        ! s_(k-1)^T y_k vanishes, are judged as noise for steps as long as sqrt(eps)
+        unit_vecs = 0.0_rp
+        unit_vecs(1, 1) = 1.0_rp
+        unit_vecs(2, 2) = 1.0_rp
+        if (.not. gradient_changes_are_noise( &
+            max_step * unit_vecs(:, 1), max_step * unit_vecs(:, 2), &
+            grad_change * unit_vecs(:, 1), grad_change * unit_vecs(:, 1))) then
+            write(stderr, *) "test_gradient_changes_are_noise failed: Asymmetric "// &
+                "gradient changes of steps as long as sqrt(eps) not judged as noise."
+            test_gradient_changes_are_noise = .false.
+        end if
+
+        ! the same steps twice as long are not judged
+        if (gradient_changes_are_noise( &
+            2.0_rp * max_step * unit_vecs(:, 1), 2.0_rp * max_step * unit_vecs(:, 2), &
+            grad_change * unit_vecs(:, 1), grad_change * unit_vecs(:, 1))) then
+            write(stderr, *) "test_gradient_changes_are_noise failed: Gradient "// &
+                "changes of steps longer than sqrt(eps) judged as noise."
+            test_gradient_changes_are_noise = .false.
+        end if
+
+        ! gradient changes perpendicular to both steps make both products vanish,
+        ! which agrees with a symmetric Hessian
+        if (gradient_changes_are_noise( &
+            max_step * unit_vecs(:, 1), max_step * unit_vecs(:, 1), &
+            grad_change * unit_vecs(:, 2), grad_change * unit_vecs(:, 2))) then
+            write(stderr, *) "test_gradient_changes_are_noise failed: Gradient "// &
+                "changes perpendicular to both steps judged as noise."
+            test_gradient_changes_are_noise = .false.
+        end if
+
+    end function test_gradient_changes_are_noise
 
     logical(c_bool) function test_init_defaults() bind(C)
         !

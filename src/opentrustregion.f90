@@ -338,8 +338,7 @@ contains
         class(solver_settings_type), intent(in), optional :: settings
         type(solver_state_type), intent(out), target, optional :: state
 
-        real(rp) :: func, grad_norm, grad_rms, mu, n_kappa, kappa_norm, lambda, &
-                    step_last_grad_diff, last_step_grad_diff, secant_asymm_bound
+        real(rp) :: func, grad_norm, grad_rms, mu, n_kappa, kappa_norm, lambda
         real(rp), allocatable :: kappa(:), grad(:), h_diag(:), last_grad(:), &
                                  grad_diff(:), last_step(:), last_grad_diff(:)
         logical :: macro_converged, stable, conv_check_passed, local_region, &
@@ -350,7 +349,7 @@ contains
         type(solver_settings_type) :: local_settings
         type(solver_state_type), target :: local_state
         type(solver_state_type), pointer :: current_state
-        real(rp), external :: dnrm2, ddot
+        real(rp), external :: dnrm2
 
         ! initialize error flag
         error = 0
@@ -439,26 +438,13 @@ contains
                 if (grad_norm <= 0.0_rp) current_state%max_precision_reached = .true.
 
                 ! a step whose function change can not be resolved is judged by its
-                ! gradient change: maximum precision is reached once two consecutive
-                ! such steps violate the symmetry s_k^T y_(k-1) = s_(k-1)^T y_k by a
-                ! sizeable fraction of what random gradient changes would give,
-                ! (|s_k| |y_(k-1)| + |s_(k-1)| |y_k|) / sqrt(n_param), since the
-                ! gradient changes are then rounding noise
+                ! gradient change: maximum precision is reached once the gradient
+                ! changes of two consecutive such steps are rounding noise
                 if (unresolved_step) then
                     grad_diff = grad - last_grad
                     if (last_step_unresolved) then
-                        step_last_grad_diff = &
-                            ddot(n_param, kappa, 1_ip, last_grad_diff, 1_ip)
-                        last_step_grad_diff = &
-                            ddot(n_param, last_step, 1_ip, grad_diff, 1_ip)
-                        secant_asymm_bound = secant_asymm_thres * &
-                                             (dnrm2(n_param, kappa, 1_ip) * &
-                                              dnrm2(n_param, last_grad_diff, 1_ip) + &
-                                              dnrm2(n_param, last_step, 1_ip) * &
-                                              dnrm2(n_param, grad_diff, 1_ip)) / &
-                                             sqrt(real(n_param, kind=rp))
-                        if (abs(step_last_grad_diff - last_step_grad_diff) >= &
-                            secant_asymm_bound) then
+                        if (gradient_changes_are_noise(kappa, last_step, grad_diff, &
+                                                       last_grad_diff)) then
                             call local_settings%log(function_unchanged_warning_msg, &
                                                     verbosity_warning)
                             current_state%max_precision_reached = .true.
@@ -3905,6 +3891,44 @@ contains
         end if
 
     end function accept_trust_region_step
+
+    logical function gradient_changes_are_noise(step, last_step, grad_diff, &
+                                                last_grad_diff) result(noise)
+        !
+        ! this function checks whether the gradient changes of two consecutive steps
+        ! are rounding noise: a symmetric Hessian makes s_k^T y_(k-1) = s_(k-1)^T y_k
+        ! up to terms of third order in the steps, which are negligible for steps no
+        ! longer than sqrt(eps), so that a difference beyond a fraction of what random
+        ! gradient changes would give, (|s_k| |y_(k-1)| + |s_(k-1)| |y_k|) / sqrt(n),
+        ! is noise; longer steps are not judged, since these terms can break the
+        ! symmetry there too
+        !
+        real(rp), intent(in) :: step(:), last_step(:), grad_diff(:), last_grad_diff(:)
+
+        integer(ip) :: n
+        real(rp) :: step_norm, last_step_norm, step_last_grad_diff, &
+                    last_step_grad_diff, bound
+        real(rp), external :: ddot, dnrm2
+
+        n = size(step, kind=ip)
+        step_norm = dnrm2(n, step, 1_ip)
+        last_step_norm = dnrm2(n, last_step, 1_ip)
+
+        ! only steps no longer than sqrt(eps) are judged
+        if (max(step_norm, last_step_norm) > sqrt(epsilon(1.0_rp))) then
+            noise = .false.
+            return
+        end if
+
+        ! compare the asymmetry with what random gradient changes would give
+        step_last_grad_diff = ddot(n, step, 1_ip, last_grad_diff, 1_ip)
+        last_step_grad_diff = ddot(n, last_step, 1_ip, grad_diff, 1_ip)
+        bound = secant_asymm_thres * (step_norm * dnrm2(n, last_grad_diff, 1_ip) + &
+                                      last_step_norm * dnrm2(n, grad_diff, 1_ip)) / &
+                sqrt(real(n, kind=rp))
+        noise = abs(step_last_grad_diff - last_step_grad_diff) >= bound
+
+    end function gradient_changes_are_noise
 
     subroutine init_defaults(settings)
         !

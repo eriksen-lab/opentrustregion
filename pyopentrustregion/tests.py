@@ -107,6 +107,7 @@ fortran_tests = {
         "gltr_assemble_solution",
         "gltr_lanczos_process",
         "gltr_precondition_residual",
+        "gradient_changes_are_noise",
         "gram_schmidt",
         "inherit_solver_callbacks",
         "init_defaults",
