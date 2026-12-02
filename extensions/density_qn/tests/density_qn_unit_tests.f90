@@ -994,7 +994,7 @@ contains
             ! potential differences in the span of the density matrix differences,
             ! which the Coulomb potential of the other channel leaves in the open-shell
             ! case
-            if ((case_qn_method == "ms_sp" .or. case_qn_method == "symm_arh") .and. &
+            if ((case_qn_method == "ms_sp" .or. case_qn_method == "sym_arh") .and. &
                 n_particle == 2) cycle
 
             ! every method but standard ARH only reproduces a history that symmetric
@@ -1239,7 +1239,7 @@ contains
                 ! matrix and the potential difference directions of both systems for
                 ! symmetrized ARH and multisecant PSB, and every quantity follow the
                 ! numbers of directions of both systems
-                n_dirs = merge(2_ip, 1_ip, case_qn_method == "symm_arh" .or. &
+                n_dirs = merge(2_ip, 1_ip, case_qn_method == "sym_arh" .or. &
                                case_qn_method == "ms_psb") * (n_linear + n_nonlinear)
                 if (size(density_qn%expansion_dirs, 2) /= n_dirs .or. &
                     size(density_qn%coupling_matrix, 1) /= n_dirs) then
@@ -4771,7 +4771,7 @@ contains
                 n_dirs = n_linear + n_nonlinear
                 first_dm = 0
                 first_dm_nonlinear = n_linear
-            case ("symm_arh", "ms_psb")
+            case ("sym_arh", "ms_psb")
                 n_dirs = 2 * (n_linear + n_nonlinear)
                 first_dm = 0
                 first_linear = n_linear
@@ -4990,8 +4990,8 @@ contains
                 ! histories of each system in both directions with half the identity,
                 ! and multisecant PSB with the identity, adding a density-density block
                 ! subtracting the doubly counted curvature
-                case ("symm_arh", "ms_psb")
-                    coupling = merge(0.5_rp, 1.0_rp, case_qn_method == "symm_arh") * &
+                case ("sym_arh", "ms_psb")
+                    coupling = merge(0.5_rp, 1.0_rp, case_qn_method == "sym_arh") * &
                                scale * block_diagonal_matrix( &
                                    cshift(identity_matrix(2 * n_diff), n_diff), &
                                    cshift(identity_matrix(2 * n_diff_nl), n_diff_nl))

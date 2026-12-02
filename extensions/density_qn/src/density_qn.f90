@@ -42,7 +42,7 @@ module otr_density_qn
 
     ! define setting options
     character(len=kw_len), parameter :: qn_methods(5) = &
-        [character(len=kw_len) :: "arh", "symm_arh", "ms_psb", "ms_sp", "ms_sr1"]
+        [character(len=kw_len) :: "arh", "sym_arh", "ms_psb", "ms_sp", "ms_sr1"]
 
     ! micro iteration limit of the subsystem solver, which the linear transformations
     ! of the approximate Hessian make cheap compared to the function evaluations
@@ -445,7 +445,7 @@ contains
         ! check for character options
         if (.not. any(settings%qn_method == qn_methods)) then
             call settings%log("QN method option unknown. Possible values are "// &
-                              """arh"" (standard ARH), ""symm_arh"" (symmetrized "// &
+                              """arh"" (standard ARH), ""sym_arh"" (symmetrized "// &
                               "ARH), ""ms_sp"" (subspace-projected multisecant "// &
                               "method), ""ms_psb"" (multisecant PSB), and "// &
                               """ms_sr1"" (multisecant SR1 version).", &
@@ -2154,7 +2154,7 @@ contains
             case default
                 return
             end select
-        case ("symm_arh", "ms_psb")
+        case ("sym_arh", "ms_psb")
             n_dirs = 2 * (n_linear + n_nonlinear)
             select case (block)
             case (dm_dirs_block)
@@ -2274,7 +2274,7 @@ contains
         ! symmetrized ARH: the density and potential difference histories couple in
         ! both directions, so the coupling matrix is purely off-diagonal; also
         ! introduces an additional factor of 1/2
-        case ("symm_arh")
+        case ("sym_arh")
             n_total = 2 * (n_linear + n_nonlinear)
             if (n_total == 0) return
 

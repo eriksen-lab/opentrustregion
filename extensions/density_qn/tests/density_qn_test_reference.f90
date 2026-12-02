@@ -22,7 +22,7 @@ module otr_density_qn_test_reference
     ! other than the default
     type(density_qn_settings_type), parameter :: ref_density_qn_settings = &
         density_qn_settings_type(orbital_settings_type=ref_orbital_settings, &
-                                 qn_method="symm_arh")
+                                 qn_method="sym_arh")
 
     ! warning the C factory prints for density QN settings that were not initialized,
     ! as a null-terminated string for the C integration tests
