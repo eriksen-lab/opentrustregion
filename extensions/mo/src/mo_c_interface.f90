@@ -72,8 +72,8 @@ contains
         integer(c_ip), intent(in), optional :: orbsym_c(*)
         integer(c_ip) :: error_c
 
-        real(rp), pointer, contiguous :: mo_coeff_2d(:, :), mo_coeff_3d(:, :, :)
-        real(rp), pointer :: ao_overlap(:, :)
+        real(rp), pointer, contiguous :: mo_coeff_2d(:, :), mo_coeff_3d(:, :, :), &
+                                         ao_overlap(:, :)
         procedure(evaluate_dm_cs_type), pointer :: evaluate_dm_cs_funptr
         procedure(evaluate_dm_os_type), pointer :: evaluate_dm_os_funptr
         procedure(update_orbs_type), pointer :: update_orbs_mo_funptr

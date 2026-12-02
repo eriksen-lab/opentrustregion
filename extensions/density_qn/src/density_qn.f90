@@ -26,8 +26,11 @@ module otr_density_qn
         character(len=kw_len) :: qn_method = "ms_sr1"
     end type
 
+    ! the parent component is given explicitly, since Flang 21 crashes on the default
+    ! structure constructor of a type that adds components to a parent from another
+    ! module
     type(density_qn_settings_type), parameter :: default_density_qn_settings = &
-        density_qn_settings_type()
+        density_qn_settings_type(orbital_settings_type=orbital_settings_type())
 
     ! warning for settings that were not initialized
     character(len=*), parameter :: density_qn_settings_uninitialized_warning_msg = &
