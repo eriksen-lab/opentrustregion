@@ -64,7 +64,8 @@ module test_reference
     type(solver_settings_type), parameter :: ref_solver_settings = &
         solver_settings_type( &
             precond=null(), project=null(), get_extra_trial_vectors=null(), &
-            conv_check=null(), logger=null(), stability=.true., line_search=.false., &
+            conv_check=null(), stability_hess_x=null(), logger=null(), &
+            stability=.true., line_search=.false., refresh_hess=.true., &
             grad_noise=.false., hess_symm=.false., conv_tol=2e-3_rp, &
             start_trust_radius=0.3_rp, global_red_factor=3e-2_rp, &
             local_red_factor=4e-3_rp, n_random_trial_vectors=5, &
@@ -89,10 +90,15 @@ module test_reference
     ! host context handed to the callback functions by the tests that exercise it,
     ! together with the bookkeeping those callback functions keep, so that a test can
     ! check the context reached all of them unchanged, and the error code the C mock
-    ! callback functions report, the bookkeeping of the C logging function includes the
-    ! number of messages it received
+    ! callback functions report, which the Fortran mocks of the extensions return from
+    ! the call numbered failing_call or, while it is 0, from every call, the
+    ! bookkeeping of the C logging function includes the number of messages it
+    ! received, and the position among the real outputs of a Fortran mock of the
+    ! extensions, in the order of its argument list, at which the same calls return a
+    ! value that is not a number, every position while it is negative and none while
+    ! it is 0
     type :: host_context_type
-        integer(ip) :: n_calls = 0, n_messages = 0
+        integer(ip) :: n_calls = 0, failing_call = 0, n_messages = 0, nan_output = 0
         logical :: logger_called = .false., stability_warning_logged = .false.
         integer(c_ip) :: mock_error = 0
     end type
@@ -115,13 +121,14 @@ module test_reference
         module procedure is_close_complex
     end interface
 
-    ! checks and operations on all callback functions of settings, so that a new
-    ! callback function only needs to be added here
-    interface callbacks_unset
-        module procedure solver_callbacks_unset
-        module procedure stability_callbacks_unset
-        module procedure solver_callbacks_unset_c
-        module procedure stability_callbacks_unset_c
+    ! checks and operations on all callback functions of settings and callback bundles,
+    ! so that a new callback function only needs to be added here
+    interface same_callbacks
+        module procedure same_solver_callbacks
+        module procedure same_stability_callbacks
+        module procedure same_solver_callbacks_c
+        module procedure same_stability_callbacks_c
+        module procedure same_bundle_callbacks
     end interface
 
     interface unset_callbacks
@@ -371,6 +378,8 @@ contains
         host_context%logger_called = .false.
         host_context%stability_warning_logged = .false.
         host_context%mock_error = 0
+        host_context%failing_call = 0
+        host_context%nan_output = 0
         host_context_armed = .true.
         host_context_wrong = .false.
         host_context_missing = .false.
@@ -453,8 +462,9 @@ contains
         values_out%project = transfer(2_c_intptr_t, c_null_funptr)
         values_out%get_extra_trial_vectors = transfer(3_c_intptr_t, c_null_funptr)
         values_out%conv_check = transfer(4_c_intptr_t, c_null_funptr)
-        values_out%logger = transfer(5_c_intptr_t, c_null_funptr)
-        values_out%context = transfer(6_c_intptr_t, c_null_ptr)
+        values_out%stability_hess_x = transfer(5_c_intptr_t, c_null_funptr)
+        values_out%logger = transfer(6_c_intptr_t, c_null_funptr)
+        values_out%context = transfer(7_c_intptr_t, c_null_ptr)
 
         ! set logicals
         name = ""
@@ -462,12 +472,14 @@ contains
         if (len(name) == 0) then
             values_out%stability = ref_solver_settings%stability
             values_out%line_search = ref_solver_settings%line_search
+            values_out%refresh_hess = ref_solver_settings%refresh_hess
             values_out%grad_noise = ref_solver_settings%grad_noise
             values_out%hess_symm = ref_solver_settings%hess_symm
             values_out%initialized = .true.
         else
             values_out%stability = name == "stability"
             values_out%line_search = name == "line_search"
+            values_out%refresh_hess = name == "refresh_hess"
             values_out%grad_noise = name == "grad_noise"
             values_out%hess_symm = name == "hess_symm"
             values_out%initialized = name == "initialized"
@@ -517,12 +529,12 @@ contains
         type(stability_settings_type_c), intent(inout) :: values_out
 
         ! set callback function pointers and host context to distinct addresses
-        values_out%precond = transfer(7_c_intptr_t, c_null_funptr)
-        values_out%project = transfer(8_c_intptr_t, c_null_funptr)
-        values_out%get_extra_trial_vectors = transfer(9_c_intptr_t, c_null_funptr)
-        values_out%conv_check = transfer(10_c_intptr_t, c_null_funptr)
-        values_out%logger = transfer(11_c_intptr_t, c_null_funptr)
-        values_out%context = transfer(12_c_intptr_t, c_null_ptr)
+        values_out%precond = transfer(8_c_intptr_t, c_null_funptr)
+        values_out%project = transfer(9_c_intptr_t, c_null_funptr)
+        values_out%get_extra_trial_vectors = transfer(10_c_intptr_t, c_null_funptr)
+        values_out%conv_check = transfer(11_c_intptr_t, c_null_funptr)
+        values_out%logger = transfer(12_c_intptr_t, c_null_funptr)
+        values_out%context = transfer(13_c_intptr_t, c_null_ptr)
 
         ! set logicals, real and integers
         values_out%hess_symm = ref_stability_settings%hess_symm
@@ -642,6 +654,8 @@ contains
             field_value = address(values%get_extra_trial_vectors)
         case ("conv_check")
             field_value = address(values%conv_check)
+        case ("stability_hess_x")
+            field_value = address(values%stability_hess_x)
         case ("logger")
             field_value = address(values%logger)
         case ("context")
@@ -650,6 +664,8 @@ contains
             field_value = merge(1.0_c_rp, 0.0_c_rp, values%stability)
         case ("line_search")
             field_value = merge(1.0_c_rp, 0.0_c_rp, values%line_search)
+        case ("refresh_hess")
+            field_value = merge(1.0_c_rp, 0.0_c_rp, values%refresh_hess)
         case ("grad_noise")
             field_value = merge(1.0_c_rp, 0.0_c_rp, values%grad_noise)
         case ("hess_symm")
@@ -816,6 +832,7 @@ contains
         settings_c%project = c_null_funptr
         settings_c%get_extra_trial_vectors = c_null_funptr
         settings_c%conv_check = c_null_funptr
+        settings_c%stability_hess_x = c_null_funptr
         settings_c%logger = c_null_funptr
         call unset_stability_callbacks_c(settings_c%stability_settings)
 
@@ -890,6 +907,7 @@ contains
 
         equal_solver = (lhs%stability .eqv. rhs%stability) .and. &
                        (lhs%line_search .eqv. rhs%line_search) .and. &
+                       (lhs%refresh_hess .eqv. rhs%refresh_hess) .and. &
                        (lhs%grad_noise .eqv. rhs%grad_noise) .and. &
                        (lhs%hess_symm .eqv. rhs%hess_symm) .and. &
                        is_close(lhs%conv_tol, rhs%conv_tol) .and. &
@@ -964,6 +982,7 @@ contains
         equal_solver_c = &
             (lhs_c%stability .eqv. logical(rhs%stability, kind=c_bool)) .and. &
             (lhs_c%line_search .eqv. logical(rhs%line_search, kind=c_bool)) .and. &
+            (lhs_c%refresh_hess .eqv. logical(rhs%refresh_hess, kind=c_bool)) .and. &
             (lhs_c%grad_noise .eqv. logical(rhs%grad_noise, kind=c_bool)) .and. &
             (lhs_c%hess_symm .eqv. logical(rhs%hess_symm, kind=c_bool)) .and. &
             lhs_c%initialized .and. is_close(lhs_c%conv_tol, rhs%conv_tol) .and. &
@@ -1107,70 +1126,158 @@ contains
 
     end function not_equal_stability_state_c
 
-    logical function solver_callbacks_unset(settings)
+    logical function same_solver_callbacks(settings, expected)
         !
-        ! this function checks that no callback function of solver settings, including
-        ! those of the nested stability check settings, is associated
+        ! this function checks that every callback function of solver settings,
+        ! including those of the nested stability check settings, is that of the
+        ! expected settings, unset where these have none
         !
-        type(solver_settings_type), intent(in) :: settings
+        type(solver_settings_type), intent(in) :: settings, expected
 
-        solver_callbacks_unset = .not. ( &
-            associated(settings%precond) .or. associated(settings%project) .or. &
-            associated(settings%get_extra_trial_vectors) .or. &
-            associated(settings%conv_check) .or. associated(settings%logger)) .and. &
-                                 stability_callbacks_unset(settings%stability_settings)
+        same_solver_callbacks = &
+            (associated(settings%precond, expected%precond) .or. &
+             .not. (associated(settings%precond) .or. &
+                    associated(expected%precond))) .and. &
+            (associated(settings%project, expected%project) .or. &
+             .not. (associated(settings%project) .or. &
+                    associated(expected%project))) .and. &
+            (associated(settings%get_extra_trial_vectors, &
+                        expected%get_extra_trial_vectors) .or. &
+             .not. (associated(settings%get_extra_trial_vectors) .or. &
+                    associated(expected%get_extra_trial_vectors))) .and. &
+            (associated(settings%conv_check, expected%conv_check) .or. &
+             .not. (associated(settings%conv_check) .or. &
+                    associated(expected%conv_check))) .and. &
+            (associated(settings%stability_hess_x, expected%stability_hess_x) .or. &
+             .not. (associated(settings%stability_hess_x) .or. &
+                    associated(expected%stability_hess_x))) .and. &
+            (associated(settings%logger, expected%logger) .or. &
+             .not. (associated(settings%logger) .or. &
+                    associated(expected%logger))) .and. same_stability_callbacks( &
+                        settings%stability_settings, expected%stability_settings)
 
-    end function solver_callbacks_unset
+    end function same_solver_callbacks
 
-    logical function stability_callbacks_unset(settings)
+    logical function same_stability_callbacks(settings, expected)
         !
-        ! this function checks that no callback function of stability check settings is
-        ! associated
+        ! this function checks that every callback function of stability check settings
+        ! is that of the expected settings, unset where these have none
         !
-        type(stability_settings_type), intent(in) :: settings
+        type(stability_settings_type), intent(in) :: settings, expected
 
-        stability_callbacks_unset = .not. ( &
-            associated(settings%precond) .or. associated(settings%project) .or. &
-            associated(settings%get_extra_trial_vectors) .or. &
-            associated(settings%conv_check) .or. associated(settings%logger))
+        same_stability_callbacks = &
+            (associated(settings%precond, expected%precond) .or. &
+             .not. (associated(settings%precond) .or. &
+                    associated(expected%precond))) .and. &
+            (associated(settings%project, expected%project) .or. &
+             .not. (associated(settings%project) .or. &
+                    associated(expected%project))) .and. &
+            (associated(settings%get_extra_trial_vectors, &
+                        expected%get_extra_trial_vectors) .or. &
+             .not. (associated(settings%get_extra_trial_vectors) .or. &
+                    associated(expected%get_extra_trial_vectors))) .and. &
+            (associated(settings%conv_check, expected%conv_check) .or. &
+             .not. (associated(settings%conv_check) .or. &
+                    associated(expected%conv_check))) .and. &
+            (associated(settings%logger, expected%logger) .or. &
+             .not. (associated(settings%logger) .or. associated(expected%logger)))
 
-    end function stability_callbacks_unset
+    end function same_stability_callbacks
 
-    logical function solver_callbacks_unset_c(settings_c)
+    logical function same_funptr(funptr, expected)
         !
-        ! this function checks that no callback function of C solver settings,
-        ! including those of the nested stability check settings, is associated
+        ! this function checks that a C function pointer points to the expected
+        ! function, or is unset if the expected one is
+        !
+        type(c_funptr), intent(in) :: funptr, expected
+
+        same_funptr = c_associated(funptr, expected) .or. &
+                      .not. (c_associated(funptr) .or. c_associated(expected))
+
+    end function same_funptr
+
+    logical function same_solver_callbacks_c(settings_c, expected_c)
+        !
+        ! this function checks that every callback function of C solver settings,
+        ! including those of the nested stability check settings, is that of the
+        ! expected settings, unset where these have none
         !
         use c_interface, only: solver_settings_type_c
 
-        type(solver_settings_type_c), intent(in) :: settings_c
+        type(solver_settings_type_c), intent(in) :: settings_c, expected_c
 
-        solver_callbacks_unset_c = &
-            .not. (c_associated(settings_c%precond) .or. &
-                   c_associated(settings_c%project) .or. &
-                   c_associated(settings_c%get_extra_trial_vectors) .or. &
-                   c_associated(settings_c%conv_check) .or. &
-                   c_associated(settings_c%logger)) .and. &
-            stability_callbacks_unset_c(settings_c%stability_settings)
+        same_solver_callbacks_c = &
+            same_funptr(settings_c%precond, expected_c%precond) .and. &
+            same_funptr(settings_c%project, expected_c%project) .and. &
+            same_funptr(settings_c%get_extra_trial_vectors, &
+                        expected_c%get_extra_trial_vectors) .and. &
+            same_funptr(settings_c%conv_check, expected_c%conv_check) .and. &
+            same_funptr(settings_c%stability_hess_x, &
+                        expected_c%stability_hess_x) .and. &
+            same_funptr(settings_c%logger, expected_c%logger) .and. &
+            same_stability_callbacks_c(settings_c%stability_settings, &
+                                       expected_c%stability_settings)
 
-    end function solver_callbacks_unset_c
+    end function same_solver_callbacks_c
 
-    logical function stability_callbacks_unset_c(settings_c)
+    logical function same_stability_callbacks_c(settings_c, expected_c)
         !
-        ! this function checks that no callback function of C stability check settings
-        ! is associated
+        ! this function checks that every callback function of C stability check
+        ! settings is that of the expected settings, unset where these have none
         !
         use c_interface, only: stability_settings_type_c
 
-        type(stability_settings_type_c), intent(in) :: settings_c
+        type(stability_settings_type_c), intent(in) :: settings_c, expected_c
 
-        stability_callbacks_unset_c = .not. ( &
-            c_associated(settings_c%precond) .or. &
-            c_associated(settings_c%project) .or. &
-            c_associated(settings_c%get_extra_trial_vectors) .or. &
-            c_associated(settings_c%conv_check) .or. c_associated(settings_c%logger))
+        same_stability_callbacks_c = &
+            same_funptr(settings_c%precond, expected_c%precond) .and. &
+            same_funptr(settings_c%project, expected_c%project) .and. &
+            same_funptr(settings_c%get_extra_trial_vectors, &
+                        expected_c%get_extra_trial_vectors) .and. &
+            same_funptr(settings_c%conv_check, expected_c%conv_check) .and. &
+            same_funptr(settings_c%logger, expected_c%logger)
 
-    end function stability_callbacks_unset_c
+    end function same_stability_callbacks_c
+
+    logical function same_bundle_callbacks(callbacks, expected)
+        !
+        ! this function checks that every C callback function of a callback bundle is
+        ! that of the expected bundle, unset where this has none
+        !
+        use c_interface, only: c_callbacks_type
+
+        type(c_callbacks_type), intent(in) :: callbacks, expected
+
+        same_bundle_callbacks = &
+            (associated(callbacks%update_orbs, expected%update_orbs) .or. &
+             .not. (associated(callbacks%update_orbs) .or. &
+                    associated(expected%update_orbs))) .and. &
+            (associated(callbacks%hess_x, expected%hess_x) .or. &
+             .not. (associated(callbacks%hess_x) .or. &
+                    associated(expected%hess_x))) .and. &
+            (associated(callbacks%obj_func, expected%obj_func) .or. &
+             .not. (associated(callbacks%obj_func) .or. &
+                    associated(expected%obj_func))) .and. &
+            (associated(callbacks%precond, expected%precond) .or. &
+             .not. (associated(callbacks%precond) .or. &
+                    associated(expected%precond))) .and. &
+            (associated(callbacks%project, expected%project) .or. &
+             .not. (associated(callbacks%project) .or. &
+                    associated(expected%project))) .and. &
+            (associated(callbacks%get_extra_trial_vectors, &
+                        expected%get_extra_trial_vectors) .or. &
+             .not. (associated(callbacks%get_extra_trial_vectors) .or. &
+                    associated(expected%get_extra_trial_vectors))) .and. &
+            (associated(callbacks%conv_check, expected%conv_check) .or. &
+             .not. (associated(callbacks%conv_check) .or. &
+                    associated(expected%conv_check))) .and. &
+            (associated(callbacks%stability_hess_x, expected%stability_hess_x) .or. &
+             .not. (associated(callbacks%stability_hess_x) .or. &
+                    associated(expected%stability_hess_x))) .and. &
+            (associated(callbacks%logger, expected%logger) .or. &
+             .not. (associated(callbacks%logger) .or. associated(expected%logger)))
+
+    end function same_bundle_callbacks
 
     logical function solver_callbacks_wrapped(settings)
         !
@@ -1178,9 +1285,9 @@ contains
         ! converted from C, including those of the nested stability check settings, is
         ! associated with its wrapper
         !
-        use c_interface, only: precond_f_wrapper, project_f_wrapper, &
-                               get_extra_trial_vectors_f_wrapper, &
-                               conv_check_f_wrapper, logger_f_wrapper
+        use c_interface, only: &
+            precond_f_wrapper, project_f_wrapper, get_extra_trial_vectors_f_wrapper, &
+            conv_check_f_wrapper, stability_hess_x_f_wrapper, logger_f_wrapper
 
         type(solver_settings_type), intent(in) :: settings
 
@@ -1190,6 +1297,7 @@ contains
             associated(settings%get_extra_trial_vectors, &
                        get_extra_trial_vectors_f_wrapper) .and. &
             associated(settings%conv_check, conv_check_f_wrapper) .and. &
+            associated(settings%stability_hess_x, stability_hess_x_f_wrapper) .and. &
             associated(settings%logger, logger_f_wrapper) .and. &
             stability_callbacks_wrapped(settings%stability_settings)
 
@@ -1227,9 +1335,12 @@ contains
 
         type(solver_settings_type_c), intent(in) :: settings_c
 
+        type(solver_settings_type_c) :: no_callbacks_c
+
+        call unset_callbacks(no_callbacks_c)
         is_default_solver_settings = &
             settings_c == default_solver_settings .and. &
-            callbacks_unset(settings_c) .and. &
+            same_callbacks(settings_c, no_callbacks_c) .and. &
             .not. c_associated(settings_c%context) .and. &
             .not. c_associated(settings_c%stability_settings%context)
 
@@ -1246,9 +1357,12 @@ contains
 
         type(stability_settings_type_c), intent(in) :: settings_c
 
-        is_default_stability_settings = settings_c == default_stability_settings .and. &
-                                        callbacks_unset(settings_c) .and. &
-                                        .not. c_associated(settings_c%context)
+        type(stability_settings_type_c) :: no_callbacks_c
+
+        call unset_callbacks(no_callbacks_c)
+        is_default_stability_settings = &
+            settings_c == default_stability_settings .and. same_callbacks( &
+                settings_c, no_callbacks_c) .and. .not. c_associated(settings_c%context)
 
     end function is_default_stability_settings
 
@@ -1412,19 +1526,22 @@ contains
 
     end function check_update_orbs_c_funptr
 
-    function check_hess_x_funptr(hess_x_funptr, test_name, message, context) &
+    function check_hess_x_funptr(hess_x_funptr, test_name, message, context, factor) &
         result(test_passed)
         !
-        ! this function tests a provided Hessian linear transformation function pointer
+        ! this function tests a provided Hessian linear transformation function
+        ! pointer, which scales by 4 unless another factor is given
         !
         use opentrustregion_core, only: hess_x_type
 
         procedure(hess_x_type), intent(in), pointer :: hess_x_funptr
         character(len=*), intent(in) :: test_name, message
         class(*), intent(in), pointer :: context
+        real(rp), intent(in), optional :: factor
         logical :: test_passed
 
         real(rp), allocatable :: x(:), hess_x(:)
+        real(rp) :: expected_factor
         integer(ip) :: error
 
         ! assume tests pass
@@ -1455,7 +1572,9 @@ contains
         end if
 
         ! check Hessian linear transformation
-        if (.not. all(is_close(hess_x, 4.0_rp))) then
+        expected_factor = 4.0_rp
+        if (present(factor)) expected_factor = factor
+        if (.not. all(is_close(hess_x, expected_factor))) then
             write(stderr, *) "test_"//test_name// &
                 " failed: Hessian linear transformation returned"//message//" wrong."
             test_passed = .false.

@@ -47,7 +47,7 @@ Released versions are available from PyPI:
 pip install pyopentrustregion
 ```
 
-Wheels are provided for Linux (x86_64 and aarch64), macOS (arm64 and x86_64, from macOS 15) and Windows (x86_64); on other platforms pip builds the library from the source distribution, which needs the compilers, CMake and BLAS/LAPACK listed above. The published wheels are a Python-only distribution: they bundle the solver library but not the C header or the CMake package files, so consumers that only call the solver from Python need nothing else. On Linux the wheels vendor OpenBLAS and the Fortran runtime; on macOS they link Apple's Accelerate framework and a static Fortran runtime instead; on Windows they carry OpenBLAS and a static Fortran runtime. They therefore depend on nothing outside the system and, on Windows, the C runtime that Python installs. Consumers that link OpenTrustRegion through `find_package(OpenTrustRegion)` should install from source as described under *Fortran or C Usage* above.
+Wheels are provided for Linux (x86_64 and aarch64), macOS (arm64 and x86_64, from macOS 15) and Windows (x86_64); on other platforms pip builds the library from the source distribution, which needs the compilers, CMake and BLAS/LAPACK listed above. The published wheels are a Python-only distribution: they bundle the solver library with all [optional extensions](#optional-extensions) but not the C header or the CMake package files, so consumers that only call the solver from Python need nothing else. On Linux the wheels vendor OpenBLAS and the Fortran runtime; on macOS they link Apple's Accelerate framework and a static Fortran runtime instead; on Windows they carry OpenBLAS and a static Fortran runtime. They therefore depend on nothing outside the system and, on Windows, the C runtime that Python installs. Consumers that link OpenTrustRegion through `find_package(OpenTrustRegion)` should install from source as described under *Fortran or C Usage* above.
 
 To install from a source checkout instead:
 
@@ -96,7 +96,7 @@ The build process can be customized using the following CMake options:
 
 ### Nested and Concurrent Calls
 
-The library keeps no state of its own between calls, so a solver or stability check call can be nested inside a callback function of another call, or run concurrently with another call in a different thread, as long as each call is given its own state record. A nested call re-enters procedures of the library that are still running, which Fortran only permits for procedures compiled for recursion, and a concurrent call needs their local variables on its own thread's stack. The CMake build therefore compiles the library for recursion with every compiler (`-frecursive` for gfortran, `-recursive` for Intel, the default of LLVM Flang), so every build through it, the published wheels included, allows nested and concurrent calls. A program that compiles the sources with its own build system has to pass these flags itself.
+The library keeps no state of its own between calls, so a solver or stability check call can be nested inside a callback function of another call, or run concurrently with another call in a different thread, as long as each call is given its own state record and, where an extension factory wired the solver settings, its own settings object, since these own the extension object a call works with. The same holds for calculations with extensions, whose factories create a new object for every call, see [Optional Extensions](#optional-extensions), as long as each calculation has its own solver settings, state record and orbitals. A nested call re-enters procedures of the library that are still running, which Fortran only permits for procedures compiled for recursion, and a concurrent call needs their local variables on its own thread's stack. The CMake build therefore compiles the library for recursion with every compiler (`-frecursive` for gfortran, `-recursive` for Intel, the default of LLVM Flang), so every build through it, the published wheels included, allows nested and concurrent calls. A program that compiles the sources with its own build system has to pass these flags itself.
 
 Every call also reseeds the random number generator of the Fortran runtime, which the whole program shares, so a nested or concurrent call changes the random trial vectors, and with them the iterations, of the other call, though not its correctness.
 
@@ -256,11 +256,13 @@ print(f"Number of orbital updates: {state.n_update_orbs}")
 The optimization process can be fine-tuned using the following settings:
 
 - **`precond`** (subroutine): Applies a preconditioner approximating `(H - mu * I)^-1` for a level shift `mu` to a residual vector, writes the result in-place into a provided array and returns an integer error code (0 for success, positive integers < 100 for errors). `"tcg"` calls it with `mu = 0` and also uses it as the metric of its trust region, so it has to be positive definite there, as the default, which divides by the absolute Hessian diagonal, is. Receives the host context as its last argument.
-- **`project`** (subroutine): Applies a projection in-place to a provided vector and returns an integer error code (0 for success, positive integers < 100 for errors). Required for optimization using non-redundant parameters. When this is used, all other passed routines (`update_orbs`, `hess_x`, and `precond`) must be self-projecting. Receives the host context as its last argument.
+- **`project`** (subroutine): Applies a projection in-place to a provided vector and returns an integer error code (0 for success, positive integers < 100 for errors). Required for optimization using non-redundant parameters. When this is used, all other passed routines (`update_orbs`, `hess_x`, `precond` and `stability_hess_x`) must be self-projecting. Receives the host context as its last argument.
+- **`stability_hess_x`** (subroutine): Applies a different Hessian linear transformation to a trial vector for the stability check than the one `update_orbs` returns for the optimization, and returns an integer error code (0 for success, positive integers < 100 for errors). Intended for optimization with an approximate Hessian, where the stability of a converged solution has to be decided with the exact Hessian. Receives the host context as its last argument.
 - **`get_extra_trial_vectors`** (subroutine): Returns extra trial vectors that seed the leading part of the initial trial space of the Davidson-family subsystem solvers, written in-place to the provided matrix, whose column count is at most `n_extra_trial_vectors`, which the C interface also passes, since it only receives a flat pointer. In Python, the matrix holds one trial vector per row instead. The vectors do not need to be orthonormalized or projected, and a vanishing column is dropped, which is how the callback signals that it has no vector to contribute for that slot. Additionally, outputs an integer code indicating the success or failure of the function, positive integers less than 100 represent error conditions. Receives the host context as its last argument.
 - **`conv_check`** (function): Returns whether the optimization has converged due to some supplied convergence criterion, which replaces the criterion on the RMS gradient (`conv_tol`). A point the solver reaches by a step along an unstable mode does not count as converged, whatever the check returns. Additionally, outputs an integer code indicating the success or failure of the function, positive integers less than 100 represent error conditions. Receives the host context as its last argument.
 - **`stability`** (boolean): Determines whether a stability check is performed upon convergence. The solver checks the stability of a starting point that is already converged and of a point with an exactly vanishing gradient in any case. From an unstable point, it steps along the unstable mode until the gradient RMS of the quadratic model is ten times the larger of the current one and `conv_tol`, or by the trust radius if both vanish, halves this step until the objective function decreases, and does not take the point it reaches as converged. If the step has to be halved until the objective function can no longer resolve its decrease, the solver stops at maximum precision.
-- **`hess_symm`** (boolean): Determines whether the supplied Hessian is symmetric. This is sometimes not the case for approximate Hessians. A non-symmetric Hessian is only supported by the `"davidson_ls"` subsystem solver. The internal stability check, which diagonalizes the same Hessian, inherits a non-symmetric Hessian, i.e. this setting switched off also switches off `stability_settings%hess_symm`.
+- **`hess_symm`** (boolean): Determines whether the supplied Hessian is symmetric. This is sometimes not the case for approximate Hessians. A non-symmetric Hessian is only supported by the `"davidson_ls"` subsystem solver. Unless `stability_hess_x` is set, the internal stability check diagonalizes the same Hessian and inherits a non-symmetric Hessian, i.e. this setting switched off also switches off `stability_settings%hess_symm`.
+- **`refresh_hess`** (boolean): Determines whether the subsystem solver rebuilds its Hessian information after every rejected trust-region step, since the Hessian linear transformation may have changed with the objective function evaluation at the rejected point.
 - **`line_search`** (boolean): Determines whether a line search is performed after every macro iteration.
 - **`grad_noise`** (boolean): Determines whether the gradient is perturbed by a small random vector before every subsystem solve, which lets the solution leave a symmetry subspace of the starting point that the Hessian alone would not leave. Its norm relative to the gradient's is the residual reduction factor of the micro iterations (`global_red_factor` or `local_red_factor`), so that it vanishes at convergence and the micro iterations do not resolve it.
 - **`subsystem_solver`** (string): Specifies which subsystem solver to use. Options include:
@@ -281,8 +283,8 @@ The optimization process can be fine-tuned using the following settings:
 - **`verbose`** (integer): Controls the verbosity of output during optimization. Level 0 prints nothing, 1 prints errors, 2 also warnings, 3 also progress information and 4 also debugging information.
 - **`seed`** (integer): Seed value for generating random trial vectors and the random gradient perturbation.
 - **`logger`** (subroutine): Accepts a log message. Logging is otherwise routed to stdout, and error messages to stderr. Receives the host context as its last argument.
-- **`context`** (unlimited polymorphic pointer in Fortran, `void *` in C, absent in Python): Opaque host data, handed back unchanged as the last argument of every callback function so that the host does not have to reach its own state through module-level variables. The library never inspects it and never keeps it past the call, so it only has to stay valid for the duration of the call. Two solves can therefore run at the same time, or be nested inside one another, as long as each is given its own state record. This requires a suitable build, see [Nested and Concurrent Calls](#nested-and-concurrent-calls).
-- **`stability_settings`** (stability_settings_type): Settings object controlling the internal stability check, which runs upon convergence when `stability` is `True` and in any case at a starting point that is already converged and at a point with an exactly vanishing gradient (see the Stability Check section below). Its `precond`, `project`, `logger` and `context` default to those of the solver when left unset. When its `context` is set, every callback function the internal stability check calls receives it instead of the solver's, including the Hessian linear transformation returned by `update_orbs` and inherited callback functions. Its `verbose` is raised to at least the solver's, and its `hess_symm` is switched off with the solver's. Unless its `conv_check` is set, it stops as soon as an instability is certain for a symmetric Hessian (see `stop_on_instability`), and by default it uses a single random trial vector.
+- **`context`** (unlimited polymorphic pointer in Fortran, `void *` in C, absent in Python): Opaque host data, handed back unchanged as the last argument of every callback function so that the host does not have to reach its own state through module-level variables. The library never inspects it and never keeps it past the call, so it only has to stay valid for the duration of the call, unless an extension factory wired the settings, in which case the extension keeps their context and that of their nested stability check settings until it is released (see [Optional Extensions](#optional-extensions)). Two solves can therefore run at the same time, or be nested inside one another, as long as each is given its own state record and, with solver settings an extension factory wired, its own settings object. This requires a suitable build, see [Nested and Concurrent Calls](#nested-and-concurrent-calls).
+- **`stability_settings`** (stability_settings_type): Settings object controlling the internal stability check, which runs upon convergence when `stability` is `True` and in any case at a starting point that is already converged and at a point with an exactly vanishing gradient (see the Stability Check section below). Its `precond`, `project`, `logger` and `context` default to those of the solver when left unset. When its `context` is set, every callback function the internal stability check calls receives it instead of the solver's, including the Hessian linear transformation returned by `update_orbs` or `stability_hess_x` and inherited callback functions. Its `verbose` is raised to at least the solver's, and its `hess_symm` is switched off with the solver's unless `stability_hess_x` is set. Unless its `conv_check` is set, it stops as soon as an instability is certain for a symmetric Hessian (see `stop_on_instability`), and by default it uses a single random trial vector.
 
 ### Output
 The solver keeps the state it is given up to date during the optimization, starting from the default values on every call, and leaves the final state of the optimization in it when it returns, also after an error. A callback function can therefore read the current state of the optimization: in Fortran, the state record is declared with the `target` attribute and reached through a pointer, for example one in the host context; in C, the state is copied into the host's struct before every callback function; and in Python, the state object can be read from within a callback function. The state holds the following fields:
@@ -298,7 +300,7 @@ The solver keeps the state it is given up to date during the optimization, start
 - **`step_size`** (real): Size of the last step in the norm of the trust region, after the line search if one is performed. A step along an unstable mode is measured in the Euclidean norm, also for `"tcg"`.
 - **`n_update_orbs`** (integer): Number of orbital updates (`update_orbs`).
 - **`n_obj_func`** (integer): Number of objective function evaluations (`obj_func`), including those of the line search.
-- **`n_hess_x`** (integer): Number of Hessian linear transformations (`hess_x`), those of an internal stability check added once it returns.
+- **`n_hess_x`** (integer): Number of Hessian linear transformations (`hess_x`, and `stability_hess_x` within the internal stability check), those of an internal stability check added once it returns.
 - **`max_precision_reached`** (boolean): `true` when no further progress can be resolved at floating-point precision: a trust-region step whose change of the objective function can no longer be resolved relative to its value, which the solver takes nonetheless, did not lower the norm of the gradient, or a step whose predicted change can no longer be resolved is rejected (as when the objective function and the orbital update disagree by more than that), or the gradient vanishes exactly without passing the convergence check, or the step along the unstable mode the internal stability check finds has to be halved until the objective function can no longer resolve its decrease. The optimization then ends like at convergence, without an error, at the last point, and the host program can decide whether to accept it. A passing convergence check takes precedence, except at such an unstable point, and the flag is reset when the solver continues from an unstable point.
 - **`stability_state`** (stability_state_type): State of the most recent internal stability check, see the [stability check's output](#output-1).
 
@@ -471,7 +473,7 @@ The stability check can be fine-tuned using the following settings:
 - **`verbose`** (integer): Controls the verbosity of output during the stability check. Level 0 prints nothing, 1 prints errors, 2 also warnings, 3 also progress information and 4 also debugging information.
 - **`seed`** (integer): Seed value for generating random trial vectors.
 - **`logger`** (subroutine): Accepts a log message. Logging is otherwise routed to stdout, and error messages to stderr. Receives the host context as its last argument.
-- **`context`** (unlimited polymorphic pointer in Fortran, `void *` in C, absent in Python): Opaque host data, handed back unchanged as the last argument of every callback function so that the host does not have to reach its own state through module-level variables. The library never inspects it and never keeps it past the call, so it only has to stay valid for the duration of the call. Two stability checks can therefore run at the same time, or be nested inside one another, as long as each is given its own state record. This requires a suitable build, see [Nested and Concurrent Calls](#nested-and-concurrent-calls).
+- **`context`** (unlimited polymorphic pointer in Fortran, `void *` in C, absent in Python): Opaque host data, handed back unchanged as the last argument of every callback function so that the host does not have to reach its own state through module-level variables. The library never inspects it and never keeps it past the call, so it only has to stay valid for the duration of the call, unless these are the nested stability check settings of solver settings an extension factory wired, in which case the extension keeps their context until it is released. Two stability checks can therefore run at the same time, or be nested inside one another, as long as each is given its own state record. This requires a suitable build, see [Nested and Concurrent Calls](#nested-and-concurrent-calls).
 
 ### Output
 The stability check keeps the state it is given up to date during its iterations, starting from the default values on every call, and leaves its final state in it when it returns, also after an error. As for the solver, a callback function can therefore read the current state. The state holds the following fields:
@@ -502,11 +504,19 @@ The library uses structured integer return codes to indicate whether a function 
 | `02`               | `stability_check`, also the solver's internal one                          |
 | `11`               | `obj_func`                                                                 |
 | `12`               | `update_orbs`                                                              |
-| `13`               | `hess_x`                                                                   |
+| `13`               | `hess_x`, also `stability_hess_x`                                          |
 | `14`               | `precond`                                                                  |
 | `15`               | `conv_check`, of the solver and of the stability check                     |
 | `16`               | `project`                                                                  |
 | `17`               | `get_extra_trial_vectors`, of the solver and of the stability check        |
+| `51`               | MO extension                                                               |
+| `52`               | OAO extension                                                              |
+| `53`               | Density QN extension                                                       |
+| `71`               | `evaluate_dm` of the MO and OAO extensions                                 |
+| `72`               | `get_response` of the MO and OAO extensions                                |
+| `73`               | `evaluate_dm` of the density QN extension                                  |
+
+The factory of an extension tags the errors it detects, in its arguments, in the solver settings it wires or, in C, a missing record of the state, with the origin of its extension, and its object the errors it detects itself while performing a role, such as a missing density matrix evaluating function or a failed eigendecomposition. An error in the numerics of the orbital basis object a density QN object builds on carries the origin of the orbital basis. Errors your callback functions return carry their own origin, such as `7101` for an `evaluate_dm` that returns 1, whether the solver or an extension calls them.
 
 ### Error Codes (`EE`)
 
@@ -520,6 +530,631 @@ The error field (`EE`) is `01` for a general, unspecified error and, for a callb
 | `0202`     | Stability check did not converge, within the maximum number of iterations (`n_iter`) or because its trial space could not be expanded any further |
 
 Future versions may define more specific codes for other actionable failure modes.
+
+## Optional Extensions
+
+OpenTrustRegion (OTR) supports additional optional modules: **molecular orbitals (MO)**, **orthogonal atomic orbitals (OAO)** and **density quasi-Newton (density QN)**. The Python package, the published wheels included, contains all of them, while a Fortran or C build enables each through its CMake option, and a source install of the Python package can leave one out with `-C cmake.define.ENABLE_<NAME>=OFF`.
+
+The Python callback functions of the extensions follow the conventions of those of the solver: they receive NumPy arrays, which are only valid during the call, write array outputs in place, return any other outputs and signal errors by raising an exception instead of returning an error code.
+
+The extensions do not yet support the `"tcg"` subsystem solver, and the factories refuse solver settings that select it.
+
+A host can wrap the functions a factory returns and the routines it wires into the solver settings, for example to count their calls. A Fortran or C wrapper passes the context it receives on to the wrapped function unchanged.
+
+### Molecular Orbitals (MO)
+
+This extension provides orbital optimization in the molecular orbital (MO) basis for RHF and UHF, whose parameters are only the occupied-virtual rotations of every particle channel, and only those between orbitals of the same irreducible representation (irrep) if the irreps of the MOs are given. It is the foundation of density QN's MO basis, and can also be used on its own when the exact Hessian-vector product (rather than density QN's history-based approximation) is preferred.
+
+#### Installation
+
+The Python package, the published wheels included, contains the extension. A Fortran or C build enables it using CMake:
+
+```sh
+cmake -DENABLE_MO=ON ..
+```
+
+#### Usage
+
+The routine `mo_factory` constructs and returns MO versions of the orbital updating subroutine and the objective function and wires the solver settings with a new MO object, which provides MO versions of the preconditioning and extra trial vector functions. Since the parameters are non-redundant, the number of parameters is the sum of `n_occ * (n_mo - n_occ)` over the particle channels, or the number of occupied-virtual pairs of the same irrep if `orbsym` is given, and the MO object provides no projection, so that the projection is left to the caller. This routine takes the following arguments:
+
+#### Required Arguments
+
+- **`mo_coeff`** (real array): Represents the starting MO coefficients, orthonormal with respect to the AO overlap matrix and with the occupied orbitals of every particle channel first, which are rotated in place throughout the calculation, so that the MO object refers to them and they have to exist as long as it is used, which a Fortran host ensures by passing a contiguous array with the `target` attribute, with dimension (`n_ao`, `n_mo`) for closed-shell and (`n_ao`, `n_mo`, 2) for open-shell calculations, which is (`n_ao`, `n_mo`) and (2, `n_ao`, `n_mo`) in Python. The C interface expects the matrix of every particle channel in column-major order; the Python interface accepts any memory layout and precision of a writeable floating-point array and copies the rotated MO coefficients back after every orbital update if they cannot be rotated in place.
+- **`ao_overlap`** (real array): Represents the AO overlap matrix with dimension (`n_ao`, `n_ao`), to which the MO object refers rather than copying it, so that it has to exist as long as the object is used, which a Fortran host ensures by passing a contiguous array with the `target` attribute. Since the matrix is symmetric, the C interface accepts it in either memory layout, and the Python interface passes a `float64` array that is contiguous in either memory layout as it is and copies it otherwise.
+- **`n_occ`** (integer or integer array): Specifies the number of occupied orbitals, a single integer for closed-shell and one per particle channel for open-shell calculations, which may differ between the channels.
+- **`n_particle`** (integer): Specifies the number of distinct particles (1 for closed-shell, 2 for open-shell).
+- **`n_ao`** (integer): Specifies the number of AOs.
+- **`n_mo`** (integer): Specifies the number of MOs, which must not exceed the number of AOs.
+- **`evaluate_dm`** (subroutine): Accepts an AO density matrix, built from the occupied orbitals of every particle channel, and returns the same quantities as the `evaluate_dm` of the OAO extension, whose description below applies unchanged. A host that only uses the MO object through density QN, see [Density Quasi-Newton (Density QN)](#density-quasi-newton-density-qn), and does not want an internal stability check with the exact Hessian can pass none: a disassociated procedure pointer in Fortran, `NULL` in C and `None` in Python. Without an `evaluate_dm`, the factory logs a warning at the warning verbosity of its settings, and the returned functions and the Hessian linear transformation of the object, which would need it, return an error when they are called.
+- **`update_orbs_mo`** (subroutine): Returned MO orbital updating subroutine as defined for the `solver` subroutine.
+- **`obj_func_mo`** (function): Returned MO objective function as defined for the `solver` subroutine.
+- **`extension`** (C only, `void **`): Returns the handle of the new MO object, which `release_extension(extension)` frees once neither the returned functions nor the settings are used anymore, also not by an object wired on top of it, such as that of density QN. Fortran frees the object together with the settings, which own it, and Python once the settings and the returned functions are gone.
+- **`solver_settings`** (extension_solver_settings_type in Fortran, solver_settings_type in C and Python): Solver settings, which are replaced by the default settings with a warning if a C host did not initialize them. The factory wires them with the new MO object: the routines listed below replace your callback functions, while your other callback functions stay in effect and are called with your context, those of the nested stability settings with their own context if they have one. Call the `solver` with the returned functions and these settings, or pass them on to `density_qn_factory`. Their context then belongs to the object: Fortran and C hosts pass it when they call the returned functions themselves, and callback functions they set after the factory call receive it instead of their own context. A Fortran host copies settings before a factory wires them, never after: assigning wired settings duplicates their objects, but the copy's context still points at the original objects, so the copy runs those and breaks once the original settings are reset or go out of scope. Since every call creates a new object, separate calculations, each with its own settings and state record, can run at the same time or be nested, see [Nested and Concurrent Calls](#nested-and-concurrent-calls). The MO object provides the following routines:
+  - **`precond`**: MO level-shifted preconditioner, based on the static part of the Hessian (see `static_hess_eigen`), also for the stability check.
+  - **`get_extra_trial_vectors`**: MO extra trial vectors, the eigenvectors of the static part of the Hessian (see `static_hess_eigen`) with the most negative eigenvalues, also for the stability check.
+- **`solver_state`** (solver_state_type): Record of the solver state, through which the object has access to the state of the solve, so pass the same record to the `solver`. Fortran and C hosts keep it in place as long as the object is used, while Python keeps it alive with the object. The C and Python factories reset it to the default state, as the `solver` does, and in C, `NULL` is refused with an error.
+- **`error`** (integer): An integer code indicating the success or failure of the factory, which C returns and Python raises as an exception, see [Error Code Structure](#error-code-structure).
+- **`settings`** (mo_settings_type, optional): Settings object which controls optional arguments as described below. The factory only reads it. Without it, the default settings are used, which `NULL` in C and `None` in Python select.
+- **`orbsym`** (integer array, optional): Specifies the irreps of the MOs as the last argument, with dimension (`n_mo`) for closed-shell and (`n_mo`, 2) for open-shell calculations, which is (`n_mo`) and (2, `n_mo`) in Python, and is omitted in Fortran, `NULL` in C and `None` in Python if all MOs belong to the same irrep. Only the occupied-virtual rotations between orbitals of the same irrep are then parameters, so that symmetry-adapted starting orbitals stay symmetry-adapted. Any integers can label the irreps; only their equality matters.
+
+---
+
+The following Fortran snippet demonstrates how to use the MO interface:
+
+```fortran
+use opentrustregion, only: ip, rp, solver_state_type, solver, obj_func_type, &
+                           update_orbs_type
+use otr_common, only: extension_solver_settings_type
+use otr_mo, only: mo_factory, mo_settings_type, evaluate_dm_cs_type
+
+type(extension_solver_settings_type), target :: settings
+type(solver_state_type), target :: state
+type(mo_settings_type) :: mo_settings
+procedure(evaluate_dm_cs_type), pointer :: evaluate_dm_funptr
+procedure(update_orbs_type), pointer :: update_orbs_mo_funptr
+procedure(obj_func_type), pointer :: obj_func_mo_funptr
+integer(ip) :: n_occ, n_particle, n_ao, n_mo, n_param, error
+real(rp), allocatable, target :: mo_coeff(:, :), ao_overlap(:, :)
+
+! set callback function pointers to existing implementations
+evaluate_dm_funptr => evaluate_dm
+
+! override default settings
+mo_settings%verbose = 1
+
+! get MO routines and wire the settings with a new MO object
+call mo_factory(mo_coeff, ao_overlap, n_occ, n_particle, n_ao, n_mo, &
+                evaluate_dm_funptr, update_orbs_mo_funptr, obj_func_mo_funptr, &
+                settings, state, error, mo_settings)
+
+! set number of parameters
+n_param = n_occ * (n_mo - n_occ)
+
+! call solver
+call solver(update_orbs_mo_funptr, obj_func_mo_funptr, n_param, error, settings, state)
+```
+
+---
+
+The following C snippet demonstrates equivalent usage through the C interface:
+
+```C
+#include <stddef.h>
+#include "opentrustregion.h"
+#include "opentrustregion_mo.h"
+
+c_int n_occ[1], n_particle, n_ao, n_mo, n_param;
+c_real *mo_coeff, *ao_overlap;
+
+// set callback function pointers to existing implementations
+evaluate_dm_fp evaluate_dm_funptr = evaluate_dm;
+
+// initialize MO settings
+mo_settings_type mo_settings = mo_settings_init();
+
+// override default settings
+mo_settings.verbose = 1;
+
+// initialize settings
+solver_settings_type settings = solver_settings_init();
+
+// get MO functions and wire the settings with a new MO object
+update_orbs_fp update_orbs_mo_funptr;
+obj_func_fp obj_func_mo_funptr;
+void *extension;
+solver_state_type state;
+c_int error = mo_factory(mo_coeff,
+                         ao_overlap,
+                         n_occ,
+                         n_particle,
+                         n_ao,
+                         n_mo,
+                         evaluate_dm_funptr,
+                         &update_orbs_mo_funptr,
+                         &obj_func_mo_funptr,
+                         &extension,
+                         &settings,
+                         &state,
+                         &mo_settings,
+                         NULL);
+
+// set number of parameters
+n_param = n_occ[0] * (n_mo - n_occ[0]);
+
+// call solver
+error = solver(update_orbs_mo_funptr, obj_func_mo_funptr, n_param, &settings, &state);
+
+// release the MO object
+release_extension(extension);
+```
+
+---
+
+The following Python snippet demonstrates the equivalent usage through the Python interface:
+
+```python
+import numpy as np
+from pyopentrustregion import SolverSettings, SolverState, solver
+from pyopentrustregion.extensions.mo import MOSettings, mo_factory
+
+# initialize MO settings
+mo_settings = MOSettings()
+
+# override default settings
+mo_settings.verbose = 1
+
+# initialize settings and state
+settings = SolverSettings()
+state = SolverState()
+
+# get MO functions and wire the settings with a new MO object
+update_orbs_mo, obj_func_mo = mo_factory(
+    mo_coeff, ao_overlap, n_occ, n_particle, n_ao, n_mo, evaluate_dm, settings, state,
+    mo_settings
+)
+
+# set number of parameters
+n_param = sum(occ * (n_mo - occ) for occ in np.atleast_1d(n_occ))
+
+# call solver
+solver(update_orbs_mo, obj_func_mo, n_param, settings, state)
+```
+
+---
+
+- `mo_coeff`, `ao_overlap`, `n_occ`, `n_particle`, `n_ao` and `n_mo` are assumed to be prepared elsewhere.
+- `evaluate_dm` is a callback procedure provided elsewhere.
+- MO settings are initialized equivalently to the `solver` and `stability_check` settings; individual settings (here, `verbose`) can then be overridden.
+- `mo_factory` returns two procedures, `update_orbs` and `obj_func`, which are passed to the normal `solver` together with the wired settings and the state record passed to the factory. To use the `solver`'s default diagonal preconditioner or no extra trial vectors instead, unset the corresponding callback function, and its stability check counterpart, after the factory call.
+- Unlike density QN, MO uses the exact Hessian-vector product, obtained by calling back into the `get_response` function returned by `evaluate_dm`, rather than a history-based approximation.
+- Density QN in the MO basis builds on the MO object: pass the settings `mo_factory` wired to `density_qn_factory`. Keep the exact `evaluate_dm`, since the orbital update `mo_factory` returned provides the exact Hessian for the stability check, as shown for density QN, see [Density Quasi-Newton (Density QN)](#density-quasi-newton-density-qn), and leave it out only if no stability check with the exact Hessian is wanted, which is not recommended. Fortran and C hosts call the functions `mo_factory` returned with the context the settings had right after `mo_factory`.
+- The MO object is freed together with the settings in Fortran and once the settings and the returned functions are gone in Python, while a C host releases it with `release_extension`. The final orbitals are the MO coefficients passed to the factory, which are rotated in place.
+
+#### Optional Settings
+The MO factory can be fine-tuned using the following settings:
+
+- **`static_hess_eigen`** (string): Specifies the eigendecomposition of the static part of the Hessian, the part without the response of the potential to the orbitals, on which the preconditioner and extra trial vectors, also those of a density QN object built on the MO object, are built. Options include:
+  - `"exact"` (default): its exact eigendecomposition, which has a cubic cost whenever the orbitals have moved,
+  - `"diagonal"`: that of its diagonal approximation, the parameter basis with the Hessian diagonal `update_orbs` returns as eigenvalues, which costs nothing, at the price of a weaker preconditioner where the static part is far from diagonal.
+- **`verbose`** (integer): Controls the verbosity of output of the MO routines.
+- **`logger`** (subroutine): Accepts a log message of the MO routines. Logging is otherwise routed to stdout, and error messages to stderr. Receives the host context as its last argument.
+- **`context`** (unlimited polymorphic pointer in Fortran, `void *` in C, absent in Python): Opaque host data, handed back unchanged as the last argument of `evaluate_dm`, of the `get_response` it returns and of the logging function, as the `context` of the solver settings is to the callback functions of the `solver`. The object keeps it until the extension is released, so it has to stay valid that long. A Python host carries its data in closures instead.
+
+### Orthogonal Atomic Orbitals (OAO)
+
+This extension provides orbital optimization in the orthogonalized atomic orbital (OAO) basis for RHF and UHF. It is the foundation of density QN's OAO basis, and can also be used on its own when the exact Hessian-vector product (rather than density QN's history-based approximation) is preferred.
+
+#### Installation
+
+The Python package, the published wheels included, contains the extension. A Fortran or C build enables it using CMake:
+
+```sh
+cmake -DENABLE_OAO=ON ..
+```
+
+#### Usage
+
+The routine `oao_factory` constructs and returns OAO versions of the orbital updating subroutine and the objective function and wires the solver settings with a new OAO object, which provides OAO versions of the preconditioning, projection, and extra trial vector functions. This routine takes the following arguments:
+
+#### Required Arguments
+
+- **`dm_ao`** (real array): Represents the starting AO density matrix and is updated throughout the calculation with dimension (`n_ao`, `n_ao`) for closed-shell and (`n_ao`, `n_ao`, `n_particle`) for open-shell calculations, which is (2, `n_ao`, `n_ao`) in Python, where it has to be a writeable, C-contiguous `float64` array, since it is updated in place.
+- **`ao_overlap`** (real array): Represents the AO overlap matrix with dimension (`n_ao`, `n_ao`), which has to be positive definite.
+- **`n_particle`** (integer): Specifies the number of distinct particles (1 for closed-shell, 2 for open-shell).
+- **`n_ao`** (integer): Specifies the number of AOs.
+- **`evaluate_dm`** (subroutine):  
+  Accepts an AO density matrix and returns:
+  - Energy value (real)
+  - Fock matrix (real array, written in-place)
+  - A `get_response` function pointer: a callback that accepts a density matrix perturbation and returns the corresponding linear response of the Fock matrix (real array, written in-place) and an integer error code, and receives the same host context as `evaluate_dm` as its last argument. This is used to build the exact Hessian-vector product, so a callback asked for it has to return it, otherwise the object returns an error. In Python, the argument is a flag saying whether this function is needed, and the callback returns it together with the energy, or `None` in its place when it is not needed.
+  - An integer error code (0 for success, positive integers < 100 for errors)
+  - Receives the host context of the extension's settings as its last argument.
+
+  Every output but the energy and the error code is optional: when the caller does not need a quantity it is passed as an absent argument in Fortran, as a null pointer in C and as `None` (or, for `get_response`, `False`) in Python, and the callback must not build it.
+
+  A host that only uses the OAO object through density QN, see [Density Quasi-Newton (Density QN)](#density-quasi-newton-density-qn), and does not want an internal stability check with the exact Hessian can pass no `evaluate_dm`: a disassociated procedure pointer in Fortran, `NULL` in C and `None` in Python. Without an `evaluate_dm`, the factory logs a warning at the warning verbosity of its settings, and the returned functions and the Hessian linear transformation of the object, which would need it, return an error when they are called.
+- **`update_orbs_oao`** (subroutine): Returned OAO orbital updating subroutine as defined for the `solver` subroutine.
+- **`obj_func_oao`** (function): Returned OAO objective function as defined for the `solver` subroutine.
+- **`extension`** (C only, `void **`): Returns the handle of the new OAO object, which `release_extension(extension)` frees once neither the returned functions nor the settings are used anymore, also not by an object wired on top of it, such as that of density QN. Fortran frees the object together with the settings, which own it, and Python once the settings and the returned functions are gone.
+- **`solver_settings`** (extension_solver_settings_type in Fortran, solver_settings_type in C and Python): Solver settings, which are replaced by the default settings with a warning if a C host did not initialize them. The factory wires them with the new OAO object: the routines listed below replace your callback functions, apart from your projection, which the OAO projection applies after its own, while your other callback functions stay in effect, and yours are called with your context, those of the nested stability settings with their own context if they have one. Call the `solver` with the returned functions and these settings, or pass them on to `density_qn_factory`. Their context then belongs to the object: Fortran and C hosts pass it when they call the returned functions themselves, and callback functions they set after the factory call receive it instead of their own context. A Fortran host copies settings before a factory wires them, never after: assigning wired settings duplicates their objects, but the copy's context still points at the original objects, so the copy runs those and breaks once the original settings are reset or go out of scope. Since every call creates a new object, separate calculations, each with its own settings and state record, can run at the same time or be nested, see [Nested and Concurrent Calls](#nested-and-concurrent-calls). The OAO object provides the following routines:
+  - **`precond`**: OAO level-shifted preconditioner, based on the static part of the Hessian (see `static_hess_eigen`), also for the stability check.
+  - **`project`**: OAO projection onto the non-redundant orbital rotations, also for the stability check, followed by your projection if you set one, e.g. a symmetry projection.
+  - **`get_extra_trial_vectors`**: OAO extra trial vectors, the orbital rotations between those occupied-virtual pairs of eigenvectors of the static part of the Hessian (see `static_hess_eigen`) whose eigenvalue sums are most negative, also for the stability check.
+- **`solver_state`** (solver_state_type): Record of the solver state, through which the object has access to the state of the solve, so pass the same record to the `solver`. Fortran and C hosts keep it in place as long as the object is used, while Python keeps it alive with the object. The C and Python factories reset it to the default state, as the `solver` does, and in C, `NULL` is refused with an error.
+- **`error`** (integer): An integer code indicating the success or failure of the factory, which C returns and Python raises as an exception, see [Error Code Structure](#error-code-structure).
+- **`settings`** (oao_settings_type, optional): Settings object which controls optional arguments as described below. The factory only reads it. Without it, the default settings are used, which `NULL` in C and `None` in Python select.
+
+---
+
+The following Fortran snippet demonstrates how to use the OAO interface:
+
+```fortran
+use opentrustregion, only: ip, rp, solver_state_type, solver, obj_func_type, &
+                           update_orbs_type
+use otr_common, only: extension_solver_settings_type
+use otr_oao, only: oao_factory, oao_settings_type, evaluate_dm_cs_type
+
+type(extension_solver_settings_type), target :: settings
+type(solver_state_type), target :: state
+type(oao_settings_type) :: oao_settings
+procedure(evaluate_dm_cs_type), pointer :: evaluate_dm_funptr
+procedure(update_orbs_type), pointer :: update_orbs_oao_funptr
+procedure(obj_func_type), pointer :: obj_func_oao_funptr
+integer(ip) :: n_particle, n_ao, n_param, error
+real(rp), allocatable, target :: dm_ao(:, :)
+real(rp), allocatable :: ao_overlap(:, :)
+
+! set callback function pointers to existing implementations
+evaluate_dm_funptr => evaluate_dm
+
+! override default settings
+oao_settings%verbose = 1
+
+! get OAO routines and wire the settings with a new OAO object
+call oao_factory(dm_ao, ao_overlap, n_particle, n_ao, evaluate_dm_funptr, &
+                 update_orbs_oao_funptr, obj_func_oao_funptr, settings, state, error, &
+                 oao_settings)
+
+! set number of parameters
+n_param = n_particle * n_ao * (n_ao - 1) / 2
+
+! call solver
+call solver(update_orbs_oao_funptr, obj_func_oao_funptr, n_param, error, settings, &
+            state)
+```
+
+---
+
+The following C snippet demonstrates equivalent usage through the C interface:
+
+```C
+#include "opentrustregion.h"
+#include "opentrustregion_oao.h"
+
+c_int n_particle, n_ao, n_param;
+c_real *dm_ao, *ao_overlap;
+
+// set callback function pointers to existing implementations
+evaluate_dm_fp evaluate_dm_funptr = evaluate_dm;
+
+// initialize OAO settings
+oao_settings_type oao_settings = oao_settings_init();
+
+// override default settings
+oao_settings.verbose = 1;
+
+// initialize settings
+solver_settings_type settings = solver_settings_init();
+
+// get OAO functions and wire the settings with a new OAO object
+update_orbs_fp update_orbs_oao_funptr;
+obj_func_fp obj_func_oao_funptr;
+void *extension;
+solver_state_type state;
+c_int error = oao_factory(dm_ao,
+                          ao_overlap,
+                          n_particle,
+                          n_ao,
+                          evaluate_dm_funptr,
+                          &update_orbs_oao_funptr,
+                          &obj_func_oao_funptr,
+                          &extension,
+                          &settings,
+                          &state,
+                          &oao_settings);
+
+// set number of parameters
+n_param = n_particle * n_ao * (n_ao - 1) / 2;
+
+// call solver
+error = solver(update_orbs_oao_funptr, obj_func_oao_funptr, n_param, &settings, &state);
+
+// release the OAO object
+release_extension(extension);
+```
+
+---
+
+The following Python snippet demonstrates the equivalent usage through the Python interface:
+
+```python
+import numpy as np
+from pyopentrustregion import SolverSettings, SolverState, solver
+from pyopentrustregion.extensions.oao import OAOSettings, oao_factory
+
+dm_ao = np.ascontiguousarray(dm_ao, dtype=np.float64)
+
+# initialize OAO settings
+oao_settings = OAOSettings()
+
+# override default settings
+oao_settings.verbose = 1
+
+# initialize settings and state
+settings = SolverSettings()
+state = SolverState()
+
+# get OAO functions and wire the settings with a new OAO object
+update_orbs_oao, obj_func_oao = oao_factory(
+    dm_ao, ao_overlap, n_particle, n_ao, evaluate_dm, settings, state, oao_settings
+)
+
+# set number of parameters
+n_param = n_particle * n_ao * (n_ao - 1) // 2
+
+# call solver
+solver(update_orbs_oao, obj_func_oao, n_param, settings, state)
+```
+
+---
+
+- `dm_ao`, `ao_overlap`, `n_particle` and `n_ao` are assumed to be prepared elsewhere.
+- `evaluate_dm` is a callback procedure provided elsewhere.
+- OAO settings are initialized equivalently to the `solver` and `stability_check` settings; individual settings (here, `verbose`) can then be overridden.
+- `oao_factory` returns two procedures, `update_orbs` and `obj_func`, which are passed to the normal `solver` together with the wired settings and the state record passed to the factory. To use the `solver`'s default diagonal preconditioner or no extra trial vectors instead, unset the corresponding callback function, and its stability check counterpart, after the factory call.
+- Unlike density QN, OAO uses the exact Hessian-vector product, obtained by calling back into the `get_response` function returned by `evaluate_dm`, rather than a history-based approximation.
+- Density QN in the OAO basis builds on the OAO object: pass the settings `oao_factory` wired to `density_qn_factory`. Keep the exact `evaluate_dm`, since the orbital update `oao_factory` returned provides the exact Hessian for the stability check, as shown for density QN, see [Density Quasi-Newton (Density QN)](#density-quasi-newton-density-qn), and leave it out only if no stability check with the exact Hessian is wanted, which is not recommended. Fortran and C hosts call the functions `oao_factory` returned with the context the settings had right after `oao_factory`.
+- The OAO object is freed together with the settings in Fortran and once the settings and the returned functions are gone in Python, while a C host releases it with `release_extension`. The final AO density matrix is the one passed to the factory, which is updated in place.
+
+#### Optional Settings
+The OAO factory can be fine-tuned using the following settings:
+
+- **`static_hess_eigen`** (string): Specifies the eigendecomposition of the static part of the Hessian, the part without the response of the potential to the orbitals, on which the preconditioner and extra trial vectors, also those of a density QN object built on the OAO object, are built. Options include:
+  - `"exact"` (default): its exact eigendecomposition, which has a cubic cost whenever the orbitals have moved,
+  - `"diagonal"`: that of its diagonal approximation, the parameter basis with the Hessian diagonal `update_orbs` returns as eigenvalues, which costs nothing, at the price of a weaker preconditioner where the static part is far from diagonal.
+- **`verbose`** (integer): Controls the verbosity of output of the OAO routines.
+- **`logger`** (subroutine): Accepts a log message of the OAO routines. Logging is otherwise routed to stdout, and error messages to stderr. Receives the host context as its last argument.
+- **`context`** (unlimited polymorphic pointer in Fortran, `void *` in C, absent in Python): Opaque host data, handed back unchanged as the last argument of `evaluate_dm`, of the `get_response` it returns and of the logging function, as the `context` of the solver settings is to the callback functions of the `solver`. The object keeps it until the extension is released, so it has to stay valid that long. A Python host carries its data in closures instead.
+
+### Density Quasi-Newton (Density QN)
+
+This extension provides quasi-Newton approximations of the Hessian built from the history of the density matrices, the augmented Roothaan–Hall (ARH) method and its multisecant relatives, for RHF and UHF, with the orbitals parameterized either in the molecular orbital (MO) basis, the default, or in the orthogonalized atomic orbital (OAO) basis. The density QN factory builds on the orbital basis object which `mo_factory` or `oao_factory` wired into the solver settings last, so that setting up density QN takes two calls: the factory of the basis, which needs no exact `evaluate_dm` for density QN, and then the density QN factory, called `density_qn_factory` in C and Python and `density_qn_factory_cs` and `density_qn_factory_os` for the closed- and the open-shell `evaluate_dm` in Fortran. Both bases share the same history-based approximation of the Hessian and every QN method.
+
+#### Installation
+
+The Python package, the published wheels included, contains the extension. A Fortran or C build enables it using CMake:
+
+```sh
+cmake -DENABLE_DENSITY_QN=ON ..
+```
+
+#### Usage
+
+The density QN factory constructs and returns density QN versions of the orbital updating subroutine and the objective function and wires the solver settings with a new density QN object, which moves the orbitals of the orbital basis object and provides density QN versions of the preconditioning and extra trial vector functions. The parameters are those of the orbital basis: in the MO basis, the occupied-virtual rotations of every particle channel, or only those between orbitals of the same irrep if the MO factory was given `orbsym`, and in the OAO basis, the rotations between all orthogonalized AOs, packed as the `n_ao * (n_ao - 1) / 2` elements of an antisymmetric matrix per particle channel. The factory takes the following arguments:
+
+#### Required Arguments
+
+- **`evaluate_dm`** (subroutine):  
+  Accepts an AO density matrix of the shell of the orbitals and returns:
+  - Energy value (real)
+  - Fock matrix (real array, written in-place)
+  - Coulomb potential (real array, written in-place): the Coulomb potential of the density matrix of every spin channel, for closed-shell calculations that of both spin channels together
+  - Exact-exchange potential (real array, written in-place): the exchange matrix of the density matrix of every spin channel, weighted by the exact-exchange fractions of the functional, and zero for a functional without exact exchange
+  - Non-linear (exchange-correlation) potential (real array, written in-place)
+  - An integer error code (0 for success, positive integers < 100 for errors)
+  - Receives the host context of the density QN settings as its last argument.
+
+  The linear (Coulomb and exact exchange) potential of a spin channel is thereby the Coulomb potential of both spin channels minus its own exact-exchange potential, and the non-linear potential is the rest of the effective potential, i.e. the effective potential minus this linear potential.
+
+  Every output but the energy and the error code is optional: when the caller does not need a quantity it is passed as an absent argument in Fortran, as a null pointer in C and as `None` in Python, and the callback must not build it. The arrays have the dimensions of the density matrices of the orbital basis, as for the `evaluate_dm` of the OAO extension; Fortran hosts call `density_qn_factory_cs` with the closed-shell interface `density_qn_evaluate_dm_cs_type` and `density_qn_factory_os` with the open-shell interface `density_qn_evaluate_dm_os_type`, which has to be that of the orbitals.
+- **`update_orbs_density_qn`** (subroutine): Returned density QN orbital updating subroutine as defined for the `solver` subroutine.
+- **`obj_func_density_qn`** (function): Returned density QN objective function as defined for the `solver` subroutine.
+- **`extension`** (C only, `void **`): Returns the handle of the new density QN object, which `release_extension(extension)` frees once neither the returned functions nor the settings are used anymore, before the extension of the orbital basis object, which the density QN object uses. Fortran frees both objects together with the settings, which own them, and Python once the settings and the returned functions are gone.
+- **`solver_settings`** (extension_solver_settings_type in Fortran, solver_settings_type in C and Python): Solver settings which `mo_factory` or `oao_factory` wired last, whose orbital basis object the density QN object builds on; settings another factory or no factory wired last are refused with an error, except that a C host has to pass settings some factory wired or settings without a context, since the C interface cannot tell the context a factory wrote into the settings from a host's own context, which it would misread. The factory wires them with the new density QN object: the routines listed below replace those of the orbital basis object, while the other callback functions stay in effect. Call the `solver` with the returned functions and these settings. Their context then belongs to the density QN object: Fortran and C hosts pass it when they call the returned functions themselves, and callback functions they set after the factory call receive it instead of their own context. The factory also sets `refresh_hess`, which has to stay set since every energy evaluation changes the approximate Hessian, `n_micro` to 300, since the approximate Hessian is cheap to apply, and `hess_symm` according to `qn_method`. The density QN object provides the following routines:
+  - **`precond`**: Density QN level-shifted preconditioner, which applies the exact, level-shifted inverse of the full density QN approximate Hessian, also for the stability check, or, for the diagonal approximation of the static part of the Hessian of the orbital basis (see `static_hess_eigen` of the MO and OAO settings), that of the approximate Hessian with the static part replaced by its diagonal.
+  - **`get_extra_trial_vectors`**: Density QN extra trial vectors, those of the orbital basis object, which only depend on the static part of the Hessian (see `static_hess_eigen` of the MO and OAO settings), also for the stability check.
+
+  The density QN object provides no projection and leaves it to the orbital basis object, so the projection is yours, if you set one before the orbital basis factory, in the MO basis, whose parameters are non-redundant, and that of the OAO object onto the non-redundant rotations followed by yours in the OAO basis, also for the stability check. Without `orbsym` and for `n_mo` equal to `n_ao`, the approximate Hessian of the MO basis equals that of the OAO basis in MO coordinates.
+- **`solver_state`** (solver_state_type): Record of the solver state, through which the object has access to the state of the solve, so pass the same record to the orbital basis factory and the `solver`. Fortran and C hosts keep it in place as long as the object is used, while Python keeps it alive with the object. The C and Python factories reset it to the default state, as the `solver` does, and in C, `NULL` is refused with an error.
+- **`error`** (integer): An integer code indicating the success or failure of the factory, which C returns and Python raises as an exception, see [Error Code Structure](#error-code-structure).
+- **`settings`** (density_qn_settings_type, optional): Settings object which controls optional arguments as described below. The factory only reads it, and the orbital basis object keeps its own settings. Without it, the default settings are used, which `NULL` in C and `None` in Python select.
+
+---
+
+The following Fortran snippet demonstrates how to use the density QN interface in the MO basis, with the exact Hessian of the MO object for the stability check:
+
+```fortran
+use opentrustregion, only: ip, rp, solver_state_type, solver, obj_func_type, &
+                           update_orbs_type, hess_x_type
+use otr_common, only: extension_solver_settings_type, evaluate_dm_cs_type
+use otr_mo, only: mo_factory
+use otr_density_qn, only: density_qn_factory_cs, density_qn_settings_type, density_qn_evaluate_dm_cs_type
+
+type(extension_solver_settings_type), target :: settings
+type(solver_state_type), target :: state
+type(density_qn_settings_type) :: density_qn_settings
+procedure(evaluate_dm_cs_type), pointer :: evaluate_dm_mo_funptr
+procedure(density_qn_evaluate_dm_cs_type), pointer :: evaluate_dm_funptr
+procedure(update_orbs_type), pointer :: update_orbs_mo_funptr, update_orbs_density_qn_funptr
+procedure(obj_func_type), pointer :: obj_func_mo_funptr, obj_func_density_qn_funptr
+procedure(hess_x_type), pointer :: hess_x_mo_funptr
+integer(ip) :: n_occ, n_particle, n_ao, n_mo, n_param, error
+real(rp) :: func
+real(rp), allocatable, target :: mo_coeff(:, :), ao_overlap(:, :)
+real(rp), allocatable :: kappa(:), grad(:), h_diag(:)
+
+! set callback function pointers to existing implementations, the exact density matrix
+! evaluating function for the MO object and that of density QN
+evaluate_dm_mo_funptr => evaluate_dm_mo
+evaluate_dm_funptr => evaluate_dm
+
+! override default settings
+density_qn_settings%verbose = 1
+
+! request a stability check of the converged solution
+settings%stability = .true.
+
+! wire the settings with a new MO object
+call mo_factory(mo_coeff, ao_overlap, n_occ, n_particle, n_ao, n_mo, &
+                evaluate_dm_mo_funptr, update_orbs_mo_funptr, obj_func_mo_funptr, &
+                settings, state, error)
+
+! set number of parameters
+n_param = n_occ * (n_mo - n_occ)
+
+! get the exact Hessian linear transformation of the MO object, which follows the
+! orbitals, for the stability check from its orbital update at the starting orbitals,
+! before the density QN factory, which keeps it with the context of the MO object
+allocate(kappa(n_param), grad(n_param), h_diag(n_param))
+kappa = 0.0_rp
+call update_orbs_mo_funptr(kappa, func, grad, h_diag, hess_x_mo_funptr, error, &
+                           settings%context)
+settings%stability_hess_x => hess_x_mo_funptr
+
+! wire the settings with a new density QN object built on the MO object
+call density_qn_factory_cs(evaluate_dm_funptr, update_orbs_density_qn_funptr, obj_func_density_qn_funptr, &
+                    settings, state, error, density_qn_settings)
+
+! call solver
+call solver(update_orbs_density_qn_funptr, obj_func_density_qn_funptr, n_param, error, settings, &
+            state)
+```
+
+---
+
+The following C snippet demonstrates equivalent usage through the C interface:
+
+```C
+#include <stddef.h>
+#include "opentrustregion.h"
+#include "opentrustregion_density_qn.h"
+
+c_int n_occ[1], n_particle, n_ao, n_mo, n_param;
+c_real *mo_coeff, *ao_overlap, *kappa, *grad, *h_diag, func;
+
+// set callback function pointers to existing implementations, the exact density
+// matrix evaluating function for the MO object and that of density QN
+evaluate_dm_fp evaluate_dm_mo_funptr = evaluate_dm_mo;
+density_qn_evaluate_dm_fp evaluate_dm_funptr = evaluate_dm;
+
+// initialize density QN settings
+density_qn_settings_type density_qn_settings = density_qn_settings_init();
+
+// override default settings
+density_qn_settings.verbose = 1;
+
+// initialize settings and request a stability check of the converged solution
+solver_settings_type settings = solver_settings_init();
+settings.stability = true;
+
+// wire the settings with a new MO object
+update_orbs_fp update_orbs_mo_funptr, update_orbs_density_qn_funptr;
+obj_func_fp obj_func_mo_funptr, obj_func_density_qn_funptr;
+void *extension_mo, *extension_density_qn;
+solver_state_type state;
+c_int error = mo_factory(mo_coeff,
+                         ao_overlap,
+                         n_occ,
+                         n_particle,
+                         n_ao,
+                         n_mo,
+                         evaluate_dm_mo_funptr,
+                         &update_orbs_mo_funptr,
+                         &obj_func_mo_funptr,
+                         &extension_mo,
+                         &settings,
+                         &state,
+                         NULL,
+                         NULL);
+
+// set number of parameters
+n_param = n_occ[0] * (n_mo - n_occ[0]);
+
+// get the exact Hessian linear transformation of the MO object, which follows the
+// orbitals, for the stability check from its orbital update at the starting orbitals,
+// before the density QN factory, which keeps it with the context of the MO object
+hess_x_fp hess_x_mo_funptr;
+error = update_orbs_mo_funptr(kappa,
+                              &func,
+                              grad,
+                              h_diag,
+                              &hess_x_mo_funptr,
+                              settings.context);
+settings.stability_hess_x = hess_x_mo_funptr;
+
+// wire the settings with a new density QN object built on the MO object
+error = density_qn_factory(evaluate_dm_funptr,
+                    &update_orbs_density_qn_funptr,
+                    &obj_func_density_qn_funptr,
+                    &extension_density_qn,
+                    &settings,
+                    &state,
+                    &density_qn_settings);
+
+// call solver
+error = solver(update_orbs_density_qn_funptr, obj_func_density_qn_funptr, n_param, &settings, &state);
+
+// release the density QN object and then the MO object
+release_extension(extension_density_qn);
+release_extension(extension_mo);
+```
+
+---
+
+The following Python snippet demonstrates the equivalent usage through the Python interface:
+
+```python
+import numpy as np
+from pyopentrustregion import SolverSettings, SolverState, solver
+from pyopentrustregion.extensions.mo import mo_factory
+from pyopentrustregion.extensions.density_qn import DensityQNSettings, density_qn_factory
+
+# initialize density QN settings
+density_qn_settings = DensityQNSettings()
+
+# override default settings
+density_qn_settings.verbose = 1
+
+# initialize settings and state and request a stability check of the converged solution
+settings = SolverSettings()
+settings.stability = True
+state = SolverState()
+
+# wire the settings with a new MO object
+update_orbs_mo, obj_func_mo = mo_factory(
+    mo_coeff, ao_overlap, n_occ, n_particle, n_ao, n_mo, evaluate_dm_mo, settings, state
+)
+
+# set number of parameters
+n_param = sum(occ * (n_mo - occ) for occ in np.atleast_1d(n_occ))
+
+# get the exact Hessian linear transformation of the MO object, which follows the
+# orbitals, for the stability check from its orbital update at the starting orbitals
+_, hess_x_mo = update_orbs_mo(np.zeros(n_param), np.empty(n_param), np.empty(n_param))
+settings.stability_hess_x = hess_x_mo
+
+# wire the settings with a new density QN object built on the MO object
+update_orbs_density_qn, obj_func_density_qn = density_qn_factory(evaluate_dm, settings, state, density_qn_settings)
+
+# call solver
+solver(update_orbs_density_qn, obj_func_density_qn, n_param, settings, state)
+```
+
+---
+
+- `mo_coeff`, `ao_overlap`, `n_occ`, `n_particle`, `n_ao` and `n_mo` are assumed to be prepared elsewhere, in C also `kappa`, a zero vector, and `grad` and `h_diag`, each with `n_param` elements.
+- `evaluate_dm_mo`, the exact density matrix evaluating function of the MO extension, and `evaluate_dm` are callback procedures provided elsewhere.
+- Density QN settings are initialized equivalently to the `solver` and `stability_check` settings; individual settings (here, `verbose`) can then be overridden.
+- In the OAO basis, `oao_factory` takes the place of `mo_factory`, with the number of parameters of the OAO basis; the call of the density QN factory is the same. The MO and the OAO basis build on the MO and the OAO extension, which `-DENABLE_DENSITY_QN=ON` always builds.
+- The stability of the converged solution has to be decided with the exact Hessian, which the orbital basis object provides through its exact `evaluate_dm`, not with the approximate Hessian of density QN. The Hessian linear transformation the orbital update of the orbital basis factory returns follows the orbitals as density QN moves them, so it is obtained once, at the starting orbitals, and set as `stability_hess_x`. Fortran and C hosts set it before calling `density_qn_factory`, which keeps it together with the context of the orbital basis object: set after it, it receives the context of the density QN object and applies the approximate Hessian of density QN instead, without an error. Since the density QN object needs neither, the orbital basis factory can be given no `evaluate_dm` and the stability check left out, which is not recommended.
+- The density QN factory returns two procedures, `update_orbs` and `obj_func`, which are passed to the normal `solver` together with the wired settings and the state record. To use the `solver`'s default diagonal preconditioner or no extra trial vectors instead, unset the corresponding callback function, and its stability check counterpart, after the factory call.
+- Every QN method fits the linear (Coulomb and exact-exchange) part of the response to the whole history, whose secant pairs are exact at any distance, and the non-linear (exchange-correlation) part only to the history within two trust radii of the current point, since a non-linear secant pair is only accurate for a short step: its error grows with the step length.
+- The history is never truncated: every evaluated point adds dense matrices of the size of the density matrix, so its memory and the cost of rebuilding the approximate Hessian grow with the number of iterations, which matters for large basis sets and long optimizations.
+- Of the five `qn_method` options below, only `"arh"` breaks Hessian symmetry; `"sym_arh"`, `"ms_psb"`, `"ms_sp"`, and the default `"ms_sr1"` are symmetric. The factory sets `hess_symm` of the solver settings accordingly.
+- The density QN and orbital basis objects are freed together with the settings in Fortran and once the settings and the returned functions are gone in Python, while a C host releases the density QN extension before that of the orbital basis with `release_extension`. The final orbitals are the MO coefficients or the AO density matrix passed to the orbital basis factory, which are updated in place.
+
+#### Optional Settings
+The density QN factory can be fine-tuned using the following settings:
+
+- **`qn_method`** (string): Specifies which QN method to use. Options include:
+  - `"arh"`: standard ARH method which is not symmetric but fulfills all multisecant conditions,
+  - `"sym_arh"`: simple symmetrized version of ARH which does not fulfill the multisecant conditions,
+  - `"ms_psb"`: multisecant Powell symmetric Broyden which is only symmetric and fulfills all multisecant conditions for HF and other methods for which the energy is quadratic in the density matrix,
+  - `"ms_sp"`: subspace-projected multisecant method,
+  - `"ms_sr1"`: multisecant symmetric-rank-1 method, which treats the linear (Coulomb and exact exchange) part of the response exactly as the difference of a Coulomb and an exact-exchange multisecant term, each bounded by its positive semidefinite kernel, and the non-linear (exchange-correlation) part through a separate multisecant system regularized by the multisecant analogue of the SR1 skipping criterion.
+- **`verbose`** (integer): Controls the verbosity of output of the density QN routines.
+- **`logger`** (subroutine): Accepts a log message of the density QN routines. Logging is otherwise routed to stdout, and error messages to stderr. Receives the host context as its last argument.
+- **`context`** (unlimited polymorphic pointer in Fortran, `void *` in C, absent in Python): Opaque host data, handed back unchanged as the last argument of `evaluate_dm` and of the logging function, as the `context` of the solver settings is to the callback functions of the `solver`. The object keeps it until the extension is released, so it has to stay valid that long. A Python host carries its data in closures instead.
 
 ## AI Usage Disclosure
 

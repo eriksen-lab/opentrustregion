@@ -73,6 +73,9 @@ module opentrustregion_core
             "avoided by enabling the gradient perturbation grad_noise. The "// &
             "algorithm will continue by moving along eigenvector direction "// &
             "corresponding to negative eigenvalue.", &
+        reached_saddle_point_stability_hess_x_warning_msg = &
+            "Reached saddle point. The algorithm will continue by moving along "// &
+            "eigenvector direction corresponding to negative eigenvalue.", &
         unconfirmed_negative_curvature_warning_msg = &
             "Cost function does not decrease along eigenvector direction "// &
             "corresponding to negative eigenvalue up to floating point precision, "// &
@@ -101,10 +104,11 @@ module opentrustregion_core
                                           "parameters.", &
         project_warning_msg = &
             "Custom projection is provided. To optimize performance, OTR assumes "// &
-            "that all other provided routines (update_orbs, hess_x, precond) are "// &
-            "already projected onto the relevant orbital rotation subspace. If "// &
-            "these routines are not self-projecting, redundant rotations may "// &
-            "contaminate the trial space and cause convergence issues."
+            "that all other provided routines (update_orbs, hess_x, precond, "// &
+            "stability_hess_x) are already projected onto the relevant orbital "// &
+            "rotation subspace. If these routines are not self-projecting, "// &
+            "redundant rotations may contaminate the trial space and cause "// &
+            "convergence issues."
 
     ! state of the stability check, which the stability check keeps current in the
     ! record it is given
@@ -256,13 +260,15 @@ module opentrustregion_core
     end type
 
     type, extends(settings_type) :: solver_settings_type
-        logical :: stability = .false., line_search = .false., grad_noise = .true.
+        logical :: stability = .false., line_search = .false., refresh_hess = .false., &
+                   grad_noise = .true.
         real(rp) :: conv_tol = 1e-5_rp, start_trust_radius = 0.4_rp, &
                     global_red_factor = 1e-3_rp, local_red_factor = 1e-4_rp
         integer(ip) :: n_random_trial_vectors = 0, n_macro = 150, n_micro = 50, &
                        jacobi_davidson_start = 30
         character(len=kw_len) :: subsystem_solver = "davidson_ls"
         type(stability_settings_type) :: stability_settings = stability_settings_type()
+        procedure(hess_x_type), pointer, nopass :: stability_hess_x => null()
     contains
         procedure :: print_results
     end type
@@ -284,7 +290,7 @@ contains
         procedure(obj_func_type), intent(in), pointer :: obj_func
         integer(ip), intent(in) :: n_param
         integer(ip), intent(out) :: error
-        type(solver_settings_type), intent(in), optional :: settings
+        class(solver_settings_type), intent(in), optional :: settings
         type(solver_state_type), intent(out), target, optional :: state
 
         real(rp) :: func, grad_norm, grad_rms, mu, n_kappa, kappa_norm, last_grad_norm
@@ -659,8 +665,9 @@ contains
                                       kappa, kappa_norm, error)
         !
         ! this subroutine performs the stability check at a stationary point with the
-        ! nested stability check settings and, if the stationary point is unstable,
-        ! returns the step along the unstable mode
+        ! nested stability check settings, with the separate Hessian linear
+        ! transformation for the stability check if one is provided, and, if the
+        ! stationary point is unstable, returns the step along the unstable mode
         !
         real(rp), intent(in) :: func, grad(:), grad_rms, h_diag(:)
         procedure(obj_func_type), intent(in), pointer :: obj_func
@@ -672,12 +679,21 @@ contains
         real(rp), intent(out) :: kappa(:), kappa_norm
         integer(ip), intent(out) :: error
 
+        procedure(hess_x_type), pointer :: stability_hess_x_funptr
+
         ! initialize error flag
         error = 0
 
+        ! use the separate Hessian for the check if one is provided
+        if (associated(settings%stability_hess_x)) then
+            stability_hess_x_funptr => settings%stability_hess_x
+        else
+            stability_hess_x_funptr => hess_x_funptr
+        end if
+
         ! perform stability check and add its Hessian linear transformations to the
         ! solver's
-        call stability_check(h_diag, hess_x_funptr, stable, error, &
+        call stability_check(h_diag, stability_hess_x_funptr, stable, error, &
                              settings%stability_settings, state=state%stability_state, &
                              kappa=kappa)
         state%n_hess_x = state%n_hess_x + state%stability_state%n_hess_x
@@ -699,6 +715,9 @@ contains
         ! perturbed
         if (imacro == 1) then
             call settings%log(started_at_saddle_point_warning_msg, verbosity_warning)
+        else if (associated(settings%stability_hess_x)) then
+            call settings%log(reached_saddle_point_stability_hess_x_warning_msg, &
+                              verbosity_warning)
         else if (settings%grad_noise) then
             call settings%log(reached_saddle_point_warning_msg, verbosity_warning)
         else
@@ -2384,6 +2403,21 @@ contains
 
     end subroutine gram_schmidt
 
+    function level_shifted_divisors(eigvals, mu) result(divisors)
+        !
+        ! this function returns the divisors of a level-shifted preconditioner: the
+        ! diagonal or the eigenvalues of a Hessian shifted by the level shift, with
+        ! divisors vanishing in magnitude replaced by a small floor
+        !
+        real(rp), intent(in) :: eigvals(:), mu
+        real(rp) :: divisors(size(eigvals))
+
+        ! shift the eigenvalues and floor vanishing divisors
+        divisors = eigvals - mu
+        where (abs(divisors) < precond_floor) divisors = precond_floor
+
+    end function level_shifted_divisors
+
     subroutine level_shifted_diag_precond(vector, mu, h_diag, precond_vector, &
                                           settings, error)
         !
@@ -2403,11 +2437,7 @@ contains
             if (error /= 0) return
         ! construct level-shifted preconditioner
         else
-            precond_vector = h_diag - mu
-            where (abs(precond_vector) < precond_floor)
-                precond_vector = precond_floor
-            end where
-            precond_vector = vector / precond_vector
+            precond_vector = vector / level_shifted_divisors(h_diag, mu)
 
             ! ensure basis vector stays in subspace
             if (associated(settings%project)) then
@@ -2853,6 +2883,24 @@ contains
 
     end subroutine print_results
 
+    subroutine warn_uninitialized_settings(settings, message)
+        !
+        ! this subroutine prints the warning that settings were not initialized through
+        ! the logging function of the given settings or on stderr without one,
+        ! regardless of their verbosity, since the default settings which replace
+        ! settings that were not initialized would silence it
+        !
+        class(settings_type), intent(in) :: settings
+        character(len=*), intent(in) :: message
+
+        if (associated(settings%logger)) then
+            call settings%logger(" "//message, settings%context)
+        else
+            write(stderr, '(A)') " "//message
+        end if
+
+    end subroutine warn_uninitialized_settings
+
     subroutine print_message(self, message, level, error)
         !
         ! this subroutine performs logging
@@ -3202,6 +3250,20 @@ contains
                      1_ip), micro_converged, settings, state, unresolved_step, error)
             if (error /= 0) return
             if (state%max_precision_reached) exit
+
+            ! the Hessian linear transformation may have changed with the objective
+            ! function evaluation at the rejected point, so rebuild the linear
+            ! transformations of the whole reduced space
+            if (.not. accept_step .and. settings%refresh_hess) then
+                do i = 1, n_trial
+                    call invoke_hess_x(hess_x_funptr, red_space_basis(:, i), &
+                                       h_basis(:, i), settings, state%n_hess_x, error)
+                    if (error /= 0) return
+                end do
+                call dgemm("T", "N", n_trial, n_trial, n_param, 1.0_rp, &
+                           red_space_basis, n_param, h_basis, n_param, 0.0_rp, &
+                           red_space_hess, n_trial)
+            end if
         end do
 
         ! deallocate quantities from microiterations
@@ -3235,9 +3297,9 @@ contains
                     solution_dot, solution_direction_dot, direction_dot, step_length, &
                     model_func_new, new_func
         real(rp), allocatable :: &
-            h_solution(:), residual(:), precond_residual(:), direction(:), &
-            hess_direction(:), precond_solution(:), precond_direction(:), &
-            solution_new(:), h_solution_new(:), residual_new(:), &
+            perturbed_grad(:), h_solution(:), residual(:), precond_residual(:), &
+            direction(:), hess_direction(:), precond_solution(:), &
+            precond_direction(:), solution_new(:), h_solution_new(:), residual_new(:), &
             precond_residual_new(:), solutions(:, :), h_solutions(:, :)
         integer(ip) :: i, imicro
         real(rp), parameter :: residual_norm_conv_red_factor = 1e-3_rp
@@ -3246,240 +3308,251 @@ contains
         ! initialize error flag
         error = 0
 
-        ! no micro iterations yet, and the residual of the vanishing solution is the
-        ! gradient
+        ! no micro iterations yet
         state%micro_iteration = 0
         state%jacobi_davidson_iteration = 0
-        state%relative_residual = 1.0_rp
 
-        ! allocate arrays
-        allocate(h_solution(n_param), solutions(n_param, 1), h_solutions(n_param, 1), &
-                 precond_residual(n_param))
-
-        ! initialize solution
-        solution = 0.0_rp
-        h_solution = 0.0_rp
-        solutions(:, 1) = solution
-        h_solutions(:, 1) = h_solution
-        model_func = 0.0_rp
-
-        ! initialize residual, which should include h_solution if not starting at zero,
-        ! and perturb it, if the gradient is perturbed, by a random vector whose
-        ! relative size is the reduction factor of the local region, which keeps the
-        ! solution from remaining exactly within a symmetry subspace of the current
-        ! point
-        residual = grad
+        ! perturb the gradient, if it is perturbed, by a random vector whose relative
+        ! size is the reduction factor of the local region, which keeps the solution
+        ! from remaining exactly within a symmetry subspace of the current point
+        perturbed_grad = grad
         if (settings%grad_noise) then
-            call perturb_vector(residual, noise_level(settings, .true.), settings, &
-                                error)
+            call perturb_vector(perturbed_grad, noise_level(settings, .true.), &
+                                settings, error)
             if (error /= 0) return
         end if
 
-        ! get initial residual norm
-        initial_residual_norm = dnrm2(n_param, residual, 1_ip)
+        ! get initial residual norm, that of the perturbed gradient, which is the
+        ! residual of the vanishing solution
+        initial_residual_norm = dnrm2(n_param, perturbed_grad, 1_ip)
 
-        ! initialize preconditioned residual and direction
-        call abs_diag_precond(residual, h_diag, precond_residual, settings, error)
-        if (error /= 0) return
+        ! allocate arrays
+        allocate(h_solution(n_param), residual(n_param), precond_residual(n_param), &
+                 direction(n_param), hess_direction(n_param), &
+                 precond_solution(n_param), precond_direction(n_param), &
+                 solution_new(n_param), h_solution_new(n_param), &
+                 residual_new(n_param), precond_residual_new(n_param))
 
-        direction = -precond_residual
+        ! solve the subproblem until its step is accepted
+        accept_step = .false.
+        do while (.not. accept_step)
+            ! start from the vanishing solution, the first stored iterate, whose
+            ! residual is the perturbed gradient
+            solution = 0.0_rp
+            h_solution = 0.0_rp
+            solutions = reshape(solution, [n_param, 1_ip])
+            h_solutions = reshape(h_solution, [n_param, 1_ip])
+            model_func = 0.0_rp
+            residual = perturbed_grad
+            state%relative_residual = 1.0_rp
 
-        ! allocate arrays needed to propose a new step
-        allocate(hess_direction(n_param), precond_solution(n_param), &
-                 precond_direction(n_param), solution_new(n_param), &
-                 h_solution_new(n_param), residual_new(n_param), &
-                 precond_residual_new(n_param))
-
-        ! start microiteration loop
-        micro_converged = .false.
-        do imicro = 1, settings%n_micro
-            ! count the micro iteration
-            state%micro_iteration = state%micro_iteration + 1
-
-            ! get Hessian linear transformation of direction
-            call invoke_hess_x(hess_x_funptr, direction, hess_direction, settings, &
-                               state%n_hess_x, error)
+            ! initialize preconditioned residual and direction
+            call abs_diag_precond(residual, h_diag, precond_residual, settings, error)
             if (error /= 0) return
+            direction = -precond_residual
 
-            ! calculate curvature
-            curvature = ddot(n_param, direction, 1_ip, hess_direction, 1_ip)
+            ! start microiteration loop
+            micro_converged = .false.
+            do imicro = 1, settings%n_micro
+                ! count the micro iteration
+                state%micro_iteration = state%micro_iteration + 1
 
-            ! get step size along new direction
-            step_size = ddot(n_param, residual, 1_ip, precond_residual, 1_ip) / &
-                        curvature
+                ! get Hessian linear transformation of direction
+                call invoke_hess_x(hess_x_funptr, direction, hess_direction, settings, &
+                                   state%n_hess_x, error)
+                if (error /= 0) return
 
-            ! precondition current solution and direction
-            call abs_diag_precond(solution, h_diag, precond_solution, settings, error)
-            if (error /= 0) return
-            call abs_diag_precond(direction, h_diag, precond_direction, settings, error)
-            if (error /= 0) return
+                ! calculate curvature
+                curvature = ddot(n_param, direction, 1_ip, hess_direction, 1_ip)
 
-            ! calculate dot products
-            solution_dot = ddot(n_param, solution, 1_ip, precond_solution, 1_ip)
-            solution_direction_dot = &
-                ddot(n_param, solution, 1_ip, precond_direction, 1_ip)
-            direction_dot = ddot(n_param, direction, 1_ip, precond_direction, 1_ip)
+                ! get step size along new direction
+                step_size = ddot(n_param, residual, 1_ip, precond_residual, 1_ip) / &
+                            curvature
 
-            ! calculate total step length
-            step_length = solution_dot + 2 * step_size * solution_direction_dot + &
-                          step_size**2 * direction_dot
+                ! precondition current solution and direction
+                call abs_diag_precond(solution, h_diag, precond_solution, settings, &
+                                      error)
+                if (error /= 0) return
+                call abs_diag_precond(direction, h_diag, precond_direction, settings, &
+                                      error)
+                if (error /= 0) return
 
-            ! step to the trust region boundary along a direction without positive
-            ! curvature, along which the model does not have a minimum, or if the step
-            ! leaves the trust region
-            if (curvature <= 0.0_rp .or. step_length >= state%trust_radius**2) then
-                ! solve quadratic equation
-                step_size = (-solution_direction_dot + sqrt( &
-                    solution_direction_dot**2 + direction_dot * &
-                    (state%trust_radius**2 - solution_dot))) / direction_dot
+                ! calculate dot products
+                solution_dot = ddot(n_param, solution, 1_ip, precond_solution, 1_ip)
+                solution_direction_dot = &
+                    ddot(n_param, solution, 1_ip, precond_direction, 1_ip)
+                direction_dot = ddot(n_param, direction, 1_ip, precond_direction, 1_ip)
 
-                ! get step to boundary and exit
-                solution = solution + step_size * direction
-                h_solution = h_solution + step_size * hess_direction
+                ! calculate total step length
+                step_length = solution_dot + 2 * step_size * solution_direction_dot + &
+                              step_size**2 * direction_dot
+
+                ! step to the trust region boundary along a direction without positive
+                ! curvature, along which the model does not have a minimum, or if the
+                ! step leaves the trust region
+                if (curvature <= 0.0_rp .or. step_length >= state%trust_radius**2) then
+                    ! solve quadratic equation
+                    step_size = (-solution_direction_dot + sqrt( &
+                        solution_direction_dot**2 + direction_dot * &
+                        (state%trust_radius**2 - solution_dot))) / direction_dot
+
+                    ! get step to boundary and exit
+                    solution = solution + step_size * direction
+                    h_solution = h_solution + step_size * hess_direction
+                    call add_column(solutions, solution)
+                    call add_column(h_solutions, h_solution)
+                    micro_converged = .true.
+                    exit
+                end if
+
+                ! get new step
+                solution_new = solution + step_size * direction
+                h_solution_new = h_solution + step_size * hess_direction
+
+                ! get new model function value
+                model_func_new = ddot(n_param, solution_new, 1_ip, &
+                                      grad + 0.5_rp * h_solution_new, 1_ip)
+
+                ! check if model was improved
+                if (model_func_new >= model_func) then
+                    micro_converged = .true.
+                    exit
+                end if
+
+                ! accept step
+                solution = solution_new
+                h_solution = h_solution_new
                 call add_column(solutions, solution)
                 call add_column(h_solutions, h_solution)
-                micro_converged = .true.
-                exit
-            end if
 
-            ! get new step
-            solution_new = solution + step_size * direction
-            h_solution_new = h_solution + step_size * hess_direction
+                ! get residual for model
+                residual_new = residual + step_size * hess_direction
+                call abs_diag_precond(residual_new, h_diag, precond_residual_new, &
+                                      settings, error)
+                if (error /= 0) return
 
-            ! get new model function value
-            model_func_new = &
-                ddot(n_param, solution_new, 1_ip, grad + 0.5_rp * h_solution_new, 1_ip)
+                ! update the residual of the subproblem relative to the initial one
+                state%relative_residual = dnrm2(n_param, residual_new, 1_ip) / &
+                                          initial_residual_norm
 
-            ! check if model was improved
-            if (model_func_new >= model_func) then
-                micro_converged = .true.
-                exit
-            end if
+                ! check for linear or superlinear (in this case quadratic) convergence,
+                ! never below the relative size of the gradient perturbation, which the
+                ! micro iterations are not asked to resolve
+                if (dnrm2(n_param, residual_new, 1_ip) <= initial_residual_norm * max( &
+                    min(residual_norm_conv_red_factor, initial_residual_norm), &
+                    noise_level(settings, .true.))) then
+                    micro_converged = .true.
+                    exit
+                end if
 
-            ! accept step
-            solution = solution_new
-            h_solution = h_solution_new
-            call add_column(solutions, solution)
-            call add_column(h_solutions, h_solution)
+                ! get new search direction
+                direction = -precond_residual_new + ddot( &
+                    n_param, residual_new, 1_ip, precond_residual_new, 1_ip) / ddot( &
+                        n_param, residual, 1_ip, precond_residual, 1_ip) * direction
 
-            ! get residual for model
-            residual_new = residual + step_size * hess_direction
-            call abs_diag_precond(residual_new, h_diag, precond_residual_new, &
-                                  settings, error)
+                ! save new model
+                model_func = model_func_new
+                residual = residual_new
+                precond_residual = precond_residual_new
+            end do
+
+            ! evaluate function at predicted point
+            new_func = &
+                invoke_obj_func(obj_func, solution, settings, state%n_obj_func, error)
             if (error /= 0) return
 
-            ! update the residual of the subproblem relative to the initial one
-            state%relative_residual = dnrm2(n_param, residual_new, 1_ip) / &
-                                      initial_residual_norm
+            ! reduce trust region along the stored iterates until step is accepted
+            do while (.true.)
+                ! get norm of the step in the metric of the absolute diagonal
+                ! preconditioner, which defines the trust region
+                call abs_diag_precond(solution, h_diag, precond_solution, settings, &
+                                      error)
+                if (error /= 0) return
+                solution_norm = &
+                    sqrt(ddot(n_param, solution, 1_ip, precond_solution, 1_ip))
 
-            ! check for linear or superlinear (in this case quadratic) convergence,
-            ! never below the relative size of the gradient perturbation, which the
-            ! micro iterations are not asked to resolve
-            if (dnrm2(n_param, residual_new, 1_ip) <= initial_residual_norm * max( &
-                min(residual_norm_conv_red_factor, initial_residual_norm), &
-                noise_level(settings, .true.))) then
-                micro_converged = .true.
-                exit
-            end if
+                ! decide whether to accept step and modify trust radius
+                accept_step = accept_trust_region_step( &
+                    solution_norm, func, new_func - func, &
+                    ddot(n_param, solution, 1_ip, grad + 0.5_rp * h_solution, 1_ip), &
+                    micro_converged, settings, state, unresolved_step, error)
+                if (error /= 0) return
+                if (accept_step .or. state%max_precision_reached) exit
 
-            ! get new search direction
-            direction = -precond_residual_new + ddot( &
-                n_param, residual_new, 1_ip, precond_residual_new, 1_ip) / ddot( &
-                    n_param, residual, 1_ip, precond_residual, 1_ip) * direction
+                ! the Hessian linear transformation may have changed with the objective
+                ! function evaluation at the rejected point, which leaves the stored
+                ! iterates and their linear transformations stale, so solve the
+                ! subproblem again in the reduced trust region
+                if (settings%refresh_hess) exit
 
-            ! save new model
-            model_func = model_func_new
-            residual = residual_new
-            precond_residual = precond_residual_new
-        end do
-
-        ! deallocate arrays no longer needed
-        deallocate(residual, precond_residual, solution_new, h_solution_new, &
-                   residual_new, precond_residual_new)
-
-        ! evaluate function at predicted point
-        new_func = &
-            invoke_obj_func(obj_func, solution, settings, state%n_obj_func, error)
-        if (error /= 0) return
-
-        ! reduce trust region until step is accepted
-        do while (.true.)
-            ! get norm of the step in the metric of the absolute diagonal
-            ! preconditioner, which defines the trust region
-            call abs_diag_precond(solution, h_diag, precond_solution, settings, error)
-            if (error /= 0) return
-            solution_norm = sqrt(ddot(n_param, solution, 1_ip, precond_solution, 1_ip))
-
-            ! decide whether to accept step and modify trust radius
-            accept_step = accept_trust_region_step( &
-                solution_norm, func, new_func - func, &
-                ddot(n_param, solution, 1_ip, grad + 0.5_rp * h_solution, 1_ip), &
-                micro_converged, settings, state, unresolved_step, error)
-            if (error /= 0) return
-            if (accept_step .or. state%max_precision_reached) exit
-
-            ! check if step exceeds new trust region boundary
-            if (solution_norm > state%trust_radius) then
-                ! find step that exceeds trust region boundary
-                do i = 1, size(solutions, 2)
-                    call abs_diag_precond(solutions(:, i), h_diag, precond_solution, &
-                                          settings, error)
-                    if (error /= 0) return
-
-                    if (ddot(n_param, solutions(:, i), 1_ip, precond_solution, 1_ip) > &
-                        state%trust_radius**2) then
-                        ! get previous step
-                        solution = solutions(:, i - 1)
-                        h_solution = h_solutions(:, i - 1)
-
-                        ! get direction
-                        direction = solutions(:, i) - solutions(:, i - 1)
-                        hess_direction = h_solutions(:, i) - h_solutions(:, i - 1)
-
-                        ! precondition current solution and direction
-                        call abs_diag_precond(solution, h_diag, precond_solution, &
-                                              settings, error)
-                        if (error /= 0) return
-                        call abs_diag_precond(direction, h_diag, precond_direction, &
-                                              settings, error)
+                ! check if step exceeds new trust region boundary
+                if (solution_norm > state%trust_radius) then
+                    ! find step that exceeds trust region boundary
+                    do i = 1, size(solutions, 2)
+                        call abs_diag_precond(solutions(:, i), h_diag, &
+                                              precond_solution, settings, error)
                         if (error /= 0) return
 
-                        ! calculate dot products
-                        solution_dot = &
-                            ddot(n_param, solution, 1_ip, precond_solution, 1_ip)
-                        solution_direction_dot = &
-                            ddot(n_param, solution, 1_ip, precond_direction, 1_ip)
-                        direction_dot = &
-                            ddot(n_param, direction, 1_ip, precond_direction, 1_ip)
+                        if (ddot(n_param, solutions(:, i), 1_ip, precond_solution, &
+                                 1_ip) > state%trust_radius**2) then
+                            ! get previous step
+                            solution = solutions(:, i - 1)
+                            h_solution = h_solutions(:, i - 1)
 
-                        ! solve quadratic equation
-                        step_size = (-solution_direction_dot + sqrt( &
-                            solution_direction_dot**2 + direction_dot * &
-                            (state%trust_radius**2 - solution_dot))) / direction_dot
+                            ! get direction
+                            direction = solutions(:, i) - solutions(:, i - 1)
+                            hess_direction = h_solutions(:, i) - h_solutions(:, i - 1)
 
-                        ! get step to boundary
-                        solution = solution + step_size * direction
-                        h_solution = h_solution + step_size * hess_direction
+                            ! precondition current solution and direction
+                            call abs_diag_precond(solution, h_diag, precond_solution, &
+                                                  settings, error)
+                            if (error /= 0) return
+                            call abs_diag_precond(direction, h_diag, &
+                                                  precond_direction, settings, error)
+                            if (error /= 0) return
 
-                        ! evaluate function at predicted point
-                        new_func = invoke_obj_func(obj_func, solution, settings, &
-                                                   state%n_obj_func, error)
-                        if (error /= 0) return
+                            ! calculate dot products
+                            solution_dot = &
+                                ddot(n_param, solution, 1_ip, precond_solution, 1_ip)
+                            solution_direction_dot = &
+                                ddot(n_param, solution, 1_ip, precond_direction, 1_ip)
+                            direction_dot = &
+                                ddot(n_param, direction, 1_ip, precond_direction, 1_ip)
 
-                        ! exit to retry whether step is accepted
-                        micro_converged = .true.
-                        exit
-                    end if
-                end do
-            end if
+                            ! solve quadratic equation
+                            step_size = (-solution_direction_dot + sqrt( &
+                                solution_direction_dot**2 + direction_dot * &
+                                (state%trust_radius**2 - solution_dot))) / direction_dot
+
+                            ! get step to boundary
+                            solution = solution + step_size * direction
+                            h_solution = h_solution + step_size * hess_direction
+
+                            ! evaluate function at predicted point
+                            new_func = invoke_obj_func(obj_func, solution, settings, &
+                                                       state%n_obj_func, error)
+                            if (error /= 0) return
+
+                            ! exit to retry whether step is accepted
+                            micro_converged = .true.
+                            exit
+                        end if
+                    end do
+                end if
+            end do
+
+            ! a step at the limit of the precision of the function is not taken
+            if (state%max_precision_reached) exit
         end do
 
         ! a step that is not taken has no norm
         if (state%max_precision_reached) solution_norm = 0.0_rp
 
         ! deallocate arrays
-        deallocate(h_solution, solutions, h_solutions, direction, hess_direction, &
-                   precond_solution, precond_direction)
+        deallocate(perturbed_grad, h_solution, residual, precond_residual, direction, &
+                   hess_direction, precond_solution, precond_direction, solution_new, &
+                   h_solution_new, residual_new, precond_residual_new, solutions, &
+                   h_solutions)
 
     end subroutine truncated_conjugate_gradient
 
@@ -3586,27 +3659,26 @@ contains
         ! this subroutine resolves the defaults that depend on other settings: the
         ! nested stability check settings inherit the solver's preconditioning,
         ! projection and logging functions and its host context unless they provide
-        ! their own, its verbosity if higher and a non-symmetric Hessian, stop as soon
-        ! as an instability is certain for a symmetric Hessian unless they provide a
-        ! convergence check and use a single random trial vector unless their number
-        ! is set
+        ! their own, its verbosity if higher and a non-symmetric Hessian unless they
+        ! diagonalize a Hessian of their own, stop as soon as an instability is certain
+        ! for a symmetric Hessian unless they provide a convergence check and use a
+        ! single random trial vector unless their number is set
         !
         type(solver_settings_type), intent(inout) :: settings
 
         ! let the nested stability check settings inherit preconditioning, projection
         ! and logging functions and the host context if they provide none of their own
-        associate (nested => settings%stability_settings)
-            if (.not. associated(nested%precond)) nested%precond => settings%precond
-            if (.not. associated(nested%project)) nested%project => settings%project
-            if (.not. associated(nested%logger)) nested%logger => settings%logger
-            if (.not. associated(nested%context)) nested%context => settings%context
+        call inherit_solver_callbacks(settings)
 
+        associate (nested => settings%stability_settings)
             ! inherit the solver's verbosity if higher
             nested%verbose = max(nested%verbose, settings%verbose)
 
             ! treat the Hessian as non-symmetric if the solver does, since the internal
-            ! stability check diagonalizes the solver's Hessian
-            nested%hess_symm = nested%hess_symm .and. settings%hess_symm
+            ! stability check diagonalizes the solver's Hessian unless it has a Hessian
+            ! of its own
+            if (.not. associated(settings%stability_hess_x)) &
+                nested%hess_symm = nested%hess_symm .and. settings%hess_symm
 
             ! stop the check as soon as an instability is certain for a symmetric
             ! Hessian unless a convergence check is provided, and use a single random
@@ -3617,6 +3689,23 @@ contains
         end associate
 
     end subroutine init_defaults
+
+    subroutine inherit_solver_callbacks(settings)
+        !
+        ! this subroutine lets the nested stability check settings of solver settings
+        ! inherit the solver's preconditioning, projection and logging functions and
+        ! its host context where they provide none of their own
+        !
+        type(solver_settings_type), intent(inout) :: settings
+
+        associate (nested => settings%stability_settings)
+            if (.not. associated(nested%precond)) nested%precond => settings%precond
+            if (.not. associated(nested%project)) nested%project => settings%project
+            if (.not. associated(nested%logger)) nested%logger => settings%logger
+            if (.not. associated(nested%context)) nested%context => settings%context
+        end associate
+
+    end subroutine inherit_solver_callbacks
 
     subroutine solver_sanity_check(settings, n_param, error)
         !

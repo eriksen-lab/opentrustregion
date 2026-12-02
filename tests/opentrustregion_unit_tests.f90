@@ -115,11 +115,13 @@ module opentrustregion_unit_tests
     integer(ip), parameter :: fault_update_orbs = 1, fault_obj_func = 2, &
                               fault_hess_x = 3, fault_precond = 4, fault_project = 5, &
                               fault_conv_check = 6, fault_get_extra_trial_vectors = 7, &
-                              fault_stability_conv_check = 8, n_fault_callbacks = 8
+                              fault_stability_hess_x = 8, &
+                              fault_stability_conv_check = 9, n_fault_callbacks = 9
     character(len=*), parameter :: fault_callback_names(n_fault_callbacks) = &
-        [character(len=33) :: "orbital update", "objective function", "Hessian "// &
-         "linear transformation", "preconditioner", "projection", "convergence check", &
-         "extra trial vector function", "stability check convergence check"]
+        [character(len=45) :: "orbital update", "objective function", &
+         "Hessian linear transformation", "preconditioner", "projection", &
+         "convergence check", "extra trial vector function", "stability check "// &
+         "Hessian linear transformation", "stability check convergence check"]
 
     ! kinds of fault, an error code or a value in an output that is not a number or
     ! infinite, with their names for failure messages
@@ -144,6 +146,19 @@ module opentrustregion_unit_tests
         real(rp), allocatable :: grad(:), hess(:, :)
         integer(ip) :: next_unit_vector = 0
         real(rp) :: recorded_mu = 0.0_rp
+    end type
+
+    ! define type for the host context of a quadratic model whose Hessian linear
+    ! transformation carries spurious negative curvature along the first coordinate
+    ! until an objective function evaluation marks the model stale, after which the
+    ! next Hessian linear transformation corrects it, as an approximate Hessian
+    ! learning from the evaluated points does, used to test the Hessian refresh after
+    ! rejected steps, which counts the objective function evaluations and whose
+    ! Hessian linear transformation can be made to fail with a fault of kind
+    ! correction_fault when it corrects the model
+    type, extends(quadratic_context_type) :: refresh_context_type
+        logical :: hess_correct = .false., model_stale = .false.
+        integer(ip) :: n_obj_func_calls = 0, correction_fault = 0
     end type
 
     ! define type for the host context handed to the mock callback functions of the
@@ -219,6 +234,26 @@ contains
         hess_x = x
 
     end subroutine identity_hess_x
+
+    subroutine failing_hess_x(x, hess_x, error, context)
+        !
+        ! this subroutine describes a Hessian linear transformation which always fails
+        ! and needs no test context
+        !
+        use test_reference, only: check_host_context
+
+        real(rp), intent(in), target :: x(:)
+        real(rp), intent(out), target :: hess_x(:)
+        integer(ip), intent(out) :: error
+        class(*), intent(in), pointer :: context
+
+        ! check host context
+        call check_host_context(context)
+
+        hess_x = x
+        error = 1
+
+    end subroutine failing_hess_x
 
     function constant_obj_func(delta_vars, error, context) result(func)
         !
@@ -573,6 +608,23 @@ contains
         end if
 
     end subroutine logger
+
+    subroutine discarding_logger(message, context)
+        !
+        ! this subroutine is a mock logging subroutine which discards the messages
+        !
+        use test_reference, only: check_host_context
+
+        character(len=*), intent(in) :: message
+        class(*), intent(in), pointer :: context
+
+        ! check host context
+        call check_host_context(context)
+
+        ! discard the message
+        if (len(message) > 0) return
+
+    end subroutine discarding_logger
 
     ! 6D Hartmann function definition
 
@@ -1074,6 +1126,26 @@ contains
 
     end subroutine faulty_hess_x
 
+    subroutine faulty_stability_hess_x(x, hess_x, error, context)
+        !
+        ! this subroutine describes the separate Hessian linear transformation of the
+        ! stability check for the Hartmann 6D function, which is counted like the one
+        ! of the solver, into which a fault can be injected
+        !
+        real(rp), intent(in), target :: x(:)
+        real(rp), intent(out), target :: hess_x(:)
+        integer(ip), intent(out) :: error
+        class(*), intent(in), pointer :: context
+
+        ! perform Hessian linear transformation
+        call hess_x_fun(x, hess_x, error, context)
+        if (error /= 0) return
+
+        ! inject fault
+        call inject_fault(context, fault_stability_hess_x, error, hess_x(1))
+
+    end subroutine faulty_stability_hess_x
+
     subroutine faulty_update_orbs(delta_vars, func, grad, h_diag, hess_x_funptr, &
                                   error, context)
         !
@@ -1394,6 +1466,112 @@ contains
         precond_residual(state%next_unit_vector) = 1.0_rp
 
     end subroutine mock_precond_next_unit_vector
+
+    function resolve_refresh_context(context, error) result(state)
+        !
+        ! this function returns the refresh model context handed to a mock callback
+        ! function and an error if no such context was handed over
+        !
+        class(*), intent(in), pointer :: context
+        integer(ip), intent(out) :: error
+        class(refresh_context_type), pointer :: state
+
+        ! initialize error flag
+        error = 0
+
+        ! get context
+        state => null()
+        if (associated(context)) then
+            select type (context)
+            class is (refresh_context_type)
+                state => context
+            end select
+        end if
+
+        ! report missing test context
+        if (.not. associated(state)) error = missing_context_error
+
+    end function resolve_refresh_context
+
+    subroutine refresh_hess_x(x, hess_x, error, context)
+        !
+        ! this subroutine describes the Hessian linear transformation for the quadratic
+        ! model used to test the Hessian refresh after rejected steps, which carries
+        ! spurious negative curvature along the first coordinate until the first call
+        ! after an objective function evaluation corrects the model
+        !
+        use test_reference, only: check_host_context
+        use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan
+
+        real(rp), intent(in), target :: x(:)
+        real(rp), intent(out), target :: hess_x(:)
+        integer(ip), intent(out) :: error
+        class(*), intent(in), pointer :: context
+
+        ! spurious negative curvature along the first coordinate before the model is
+        ! corrected
+        real(rp), parameter :: refresh_hess_error = 7.0_rp
+
+        class(refresh_context_type), pointer :: state
+
+        ! check host context
+        call check_host_context(context)
+
+        ! get refresh model state
+        hess_x = 0.0_rp
+        state => resolve_refresh_context(context, error)
+        if (error /= 0) return
+
+        ! correct a stale model, unless the correction fails, and apply it
+        if (state%model_stale) then
+            select case (state%correction_fault)
+            case (error_fault)
+                error = 1
+                return
+            case (nan_fault)
+                hess_x = ieee_value(1.0_rp, ieee_quiet_nan)
+                return
+            end select
+            state%hess_correct = .true.
+            state%model_stale = .false.
+        end if
+        hess_x = matmul(state%hess, x)
+        if (.not. state%hess_correct) hess_x(1) = hess_x(1) - refresh_hess_error * x(1)
+
+    end subroutine refresh_hess_x
+
+    function refresh_obj_func(delta_vars, error, context) result(func)
+        !
+        ! this function describes the objective function evaluation for the quadratic
+        ! model used to test the Hessian refresh after rejected steps, which marks the
+        ! Hessian model stale
+        !
+        use test_reference, only: check_host_context
+
+        real(rp), intent(in), target :: delta_vars(:)
+        integer(ip), intent(out) :: error
+        class(*), intent(in), pointer :: context
+        real(rp) :: func
+
+        class(refresh_context_type), pointer :: state
+
+        ! initialize result in case the refresh model state is missing
+        func = 0.0_rp
+
+        ! check host context
+        call check_host_context(context)
+
+        ! get refresh model state
+        state => resolve_refresh_context(context, error)
+        if (error /= 0) return
+
+        ! count call, mark the model stale and evaluate the true model
+        state%n_obj_func_calls = state%n_obj_func_calls + 1
+        state%model_stale = .true.
+        func = dot_product(state%grad, delta_vars) + &
+               0.5_rp * dot_product(delta_vars, matmul(state%hess, delta_vars))
+
+    end function refresh_obj_func
 
     ! double well function definition
 
@@ -1893,6 +2071,32 @@ contains
 
     end subroutine setup_hartmann6d_point
 
+    subroutine setup_refresh_context(context, func, h_diag)
+        !
+        ! this subroutine sets up the quadratic model used to test the Hessian refresh
+        ! after rejected steps: the gradient is small enough for a step along the
+        ! spurious negative curvature of the uncorrected model to be rejected, while
+        ! the corrected model yields an interior Newton step
+        !
+        type(refresh_context_type), intent(inout) :: context
+        real(rp), intent(out) :: func, h_diag(:)
+
+        integer(ip) :: i
+
+        context%hess = identity_matrix(n_param)
+        do i = 1, n_param
+            context%hess(i, i) = real(i + 1, kind=rp)
+        end do
+        context%grad = spread(1e-3_rp, 1, n_param)
+        context%hess_correct = .false.
+        context%model_stale = .false.
+        context%correction_fault = 0
+        context%n_obj_func_calls = 0
+        func = 0.0_rp
+        h_diag = [(context%hess(i, i), i=1, n_param)]
+
+    end subroutine setup_refresh_context
+
     subroutine setup_double_well_state_context(context, state, func, grad, h_diag)
         !
         ! this subroutine moves a double well context, whose callback functions read
@@ -2222,13 +2426,13 @@ contains
         real(rp), parameter :: var_thres = 1e-4_rp
         integer(ip) :: error, i_solver, i_case, callback, i_call, &
                        n_calls(n_fault_callbacks), fault_kind
-        logical :: grad_noise, reported
+        logical :: grad_noise, refresh_hess, expected_calls(n_fault_callbacks), reported
         integer(ip), parameter :: fault_origins(n_fault_callbacks) = &
             [error_update_orbs, error_obj_func, error_hess_x, error_precond, &
              error_project, error_conv_check, error_get_extra_trial_vectors, &
-             error_conv_check]
+             error_hess_x, error_conv_check]
         logical, parameter :: value_faults(n_fault_callbacks) = &
-            [.true., .true., .true., .true., .true., .false., .true., .false.]
+            [.true., .true., .true., .true., .true., .false., .true., .true., .false.]
         character(len=20) :: call_number
         character(len=100) :: fault_name
         type(hartmann6d_fault_context_type), target :: fault_context
@@ -3033,19 +3237,23 @@ contains
         ! calls of every callback function and then letting every one of these calls
         ! fail in turn, by returning an error and, where the callback function returns
         ! values, a value that is not a number, for every subsystem solver without and
-        ! with a perturbed gradient, whose perturbation is projected, and check that
-        ! the unfaulted run reaches every callback function, that an error is reported
-        ! with the origin of the failing callback function, a value that is not a
-        ! number as an error of the solver or of its internal stability check, which a
-        ! mock can not tell apart, unless it is an objective function value, which
-        ! only rejects the step, that no callback function is called after the failing
-        ! call and that the reported counters still agree with the calls
+        ! with a perturbed gradient, whose perturbation is projected, and with the
+        ! Hessian linear transformation refreshed after the rejected step, and check
+        ! that the unfaulted run reaches exactly the callback functions the case uses,
+        ! that an error is reported with the origin of the failing callback function, a
+        ! value that is not a number as an error of the solver or of its internal
+        ! stability check, which a mock can not tell apart, unless it is an objective
+        ! function value, which only rejects the step, that no callback function is
+        ! called after the failing call and that the reported counters still agree with
+        ! the calls
         do i_solver = 1, size(subsystem_solver_options)
-            do i_case = 1, 2
+            do i_case = 1, 3
                 grad_noise = i_case == 2
+                refresh_hess = i_case == 3
                 case_name = trim(subsystem_solver_options(i_solver))// &
                             " subsystem solver"
                 if (grad_noise) case_name = trim(case_name)//" and perturbed gradient"
+                if (refresh_hess) case_name = trim(case_name)//" and Hessian refresh"
                 call run_with_fault(0_ip, 0_ip, error_fault)
                 if (error /= 0) then
                     write(stderr, *) "test_solver failed: Produced error without "// &
@@ -3054,11 +3262,17 @@ contains
                     cycle
                 end if
                 n_calls = fault_context%n_callback_calls
+
+                ! the unfaulted run reaches every callback function, the extra trial
+                ! vector function at least through the internal stability check
+                expected_calls = .true.
                 do callback = 1, n_fault_callbacks
-                    if (n_calls(callback) == 0) then
-                        write(stderr, *) "test_solver failed: Unfaulted run did "// &
-                            "not call "//trim(fault_callback_names(callback))// &
-                            " with "//trim(case_name)//"."
+                    if ((n_calls(callback) > 0) .neqv. expected_calls(callback)) then
+                        write(stderr, *) "test_solver failed: Unfaulted run "// &
+                            trim(merge("did not call", "called      ", &
+                                       expected_calls(callback)))//" "// &
+                            trim(fault_callback_names(callback))//" with "// &
+                            trim(case_name)//"."
                         test_solver = .false.
                     end if
                     do i_call = 1, n_calls(callback)
@@ -3114,9 +3328,9 @@ contains
         subroutine run_with_fault(fault_callback, fault_call, kind)
             !
             ! this subroutine runs the solver from the saddle point with the subsystem
-            ! solver and the gradient perturbation of the current case, rejecting its
-            ! first trust-region step, and lets the given call of the given callback
-            ! function fail with a fault of the given kind
+            ! solver, the gradient perturbation and the Hessian refresh of the current
+            ! case, rejecting its first trust-region step, and lets the given call of
+            ! the given callback function fail with a fault of the given kind
             !
             integer(ip), intent(in) :: fault_callback, fault_call, kind
 
@@ -3144,10 +3358,12 @@ contains
             settings%line_search = .true.
             settings%stability = .true.
             settings%grad_noise = grad_noise
+            settings%refresh_hess = refresh_hess
             settings%precond => faulty_precond
             settings%project => faulty_project
             settings%conv_check => faulty_conv_check
             settings%get_extra_trial_vectors => faulty_get_extra_trial_vectors
+            settings%stability_hess_x => faulty_stability_hess_x
             settings%stability_settings%conv_check => faulty_stability_conv_check
             settings%stability_settings%get_extra_trial_vectors => &
                 faulty_get_extra_trial_vectors
@@ -3671,7 +3887,8 @@ contains
             solver_settings_type, obj_func_type, hess_x_type, check_stationary_point, &
             error_stability_check, started_at_saddle_point_warning_msg, &
             reached_saddle_point_warning_msg, &
-            reached_saddle_point_no_grad_noise_warning_msg
+            reached_saddle_point_no_grad_noise_warning_msg, &
+            reached_saddle_point_stability_hess_x_warning_msg
         use test_reference, only: arm_host_context, host_context_reached
 
         type(solver_settings_type) :: settings
@@ -3878,9 +4095,48 @@ contains
         end if
         obj_func_funptr => double_well_obj_func
 
+        ! check the saddle point in a later macro iteration with a separate Hessian
+        ! linear transformation for the stability check, which the check has to use
+        ! instead of the given one, which fails, and check that the warning for
+        ! reaching a saddle point with the separate Hessian linear transformation is
+        ! printed
+        call setup_settings(settings, context)
+        context%vars = [0.0_rp, 0.0_rp]
+        context%hess_x_called = .false.
+        settings%stability_settings%context => context
+        settings%stability_hess_x => double_well_hess_x
+        hess_x_funptr => failing_hess_x
+        call check_stationary_point(double_well_func(context%vars), stationary_grad, &
+                                    0.0_rp, saddle_h_diag, obj_func_funptr, &
+                                    hess_x_funptr, 2_ip, settings, state, stable, &
+                                    kappa, kappa_norm, error)
+        if (error /= 0) then
+            write(stderr, *) "test_check_stationary_point failed: Produced error "// &
+                "with separate Hessian linear transformation."
+            test_check_stationary_point = .false.
+        end if
+        if (stable) then
+            write(stderr, *) "test_check_stationary_point failed: Saddle point not "// &
+                "found to be unstable with separate Hessian linear transformation."
+            test_check_stationary_point = .false.
+        end if
+        if (.not. context%hess_x_called) then
+            write(stderr, *) "test_check_stationary_point failed: Separate Hessian "// &
+                "linear transformation not used."
+            test_check_stationary_point = .false.
+        end if
+        if (index(context%log_message, &
+                  " "//reached_saddle_point_stability_hess_x_warning_msg) == 0) then
+            write(stderr, *) "test_check_stationary_point failed: Warning not "// &
+                "printed for reaching saddle point with separate Hessian linear "// &
+                "transformation."
+            test_check_stationary_point = .false.
+        end if
+
         ! check that a minimum is found to be stable
         call setup_settings(settings, context)
         settings%stability_settings%context => context
+        hess_x_funptr => double_well_hess_x
         context%vars = [0.0_rp, 1.0_rp / sqrt(2.0_rp)]
         call check_stationary_point(double_well_func(context%vars), stationary_grad, &
                                     0.0_rp, minimum_h_diag, obj_func_funptr, &
@@ -6940,6 +7196,41 @@ contains
 
     end function test_gram_schmidt
 
+    logical(c_bool) function test_level_shifted_divisors() bind(C)
+        !
+        ! this function tests the function which returns the divisors of a
+        ! level-shifted preconditioner
+        !
+        use opentrustregion_core, only: level_shifted_divisors, precond_floor
+
+        real(rp), parameter :: mu = 0.5_rp
+
+        real(rp) :: eigval_pairs(5), expected(5)
+
+        ! assume tests pass
+        test_level_shifted_divisors = .true.
+
+        ! initialize eigenvalue pairs whose shifted values are well separated from the
+        ! floor on both sides of zero, and ones whose shifted values vanish or lie just
+        ! below the floor
+        eigval_pairs = [2.0_rp, -1.0_rp, mu, mu + 0.5_rp * precond_floor, &
+                        mu - 0.5_rp * precond_floor]
+
+        ! the shifted values are returned unless they are smaller in magnitude than the
+        ! floor, in which case they are replaced by the positive floor
+        expected = &
+            [2.0_rp - mu, -1.0_rp - mu, precond_floor, precond_floor, precond_floor]
+
+        ! call function and determine if the divisors are correct
+        if (.not. all(is_close(level_shifted_divisors(eigval_pairs, mu), expected, &
+                               tol * abs(expected)))) then
+            write(stderr, *) "test_level_shifted_divisors failed: Returned "// &
+                "divisors wrong."
+            test_level_shifted_divisors = .false.
+        end if
+
+    end function test_level_shifted_divisors
+
     logical(c_bool) function test_level_shifted_diag_precond() bind(C)
         !
         ! this function tests the subroutine that constructs the level-shifted diagonal
@@ -7962,6 +8253,33 @@ contains
 
     end function test_print_results
 
+    logical(c_bool) function test_warn_uninitialized_settings() bind(C)
+        !
+        ! this function tests the subroutine which prints the warning that settings
+        ! were not initialized
+        !
+        use opentrustregion_core, only: solver_settings_type, &
+                                        warn_uninitialized_settings, verbosity_silent
+
+        type(solver_settings_type) :: settings
+        type(test_context_type), target :: context
+
+        ! assume tests pass
+        test_warn_uninitialized_settings = .true.
+
+        ! print the warning through the logging function of settings whose verbosity
+        ! silences every other message and check that it is printed regardless
+        call setup_settings(settings, context)
+        settings%verbose = verbosity_silent
+        call warn_uninitialized_settings(settings, "test warning")
+        if (context%log_message /= " test warning") then
+            write(stderr, *) "test_warn_uninitialized_settings failed: Warning not "// &
+                "printed through the logging function regardless of the verbosity."
+            test_warn_uninitialized_settings = .false.
+        end if
+
+    end function test_warn_uninitialized_settings
+
     logical(c_bool) function test_print_message() bind(C)
         !
         ! this function tests the logging subroutine
@@ -8100,24 +8418,26 @@ contains
         real(rp) :: rotation(n_param, n_param), h_diag_stagnation(n_stagnation), &
                     solution_stagnation(n_stagnation), double_well_grad(2), &
                     double_well_h_diag(2), double_well_solution(2)
-        integer(ip) :: i, i_solver, i_case, n_micro_ref, error
+        integer(ip) :: i, i_solver, i_case, n_micro_ref, error, fault_kind
         procedure(obj_func_type), pointer :: obj_func_funptr
         procedure(hess_x_type), pointer :: hess_x_funptr
         logical :: local_region, unresolved_step
         type(hartmann6d_context_type), target :: context
         type(hartmann6d_fault_context_type), target :: fault_context
         type(quadratic_context_type), target :: quadratic_context
+        type(refresh_context_type), target :: refresh_context
         type(double_well_state_context_type), target :: state_context
 
         ! assume tests pass
         test_level_shifted_davidson = .true.
 
-        ! solve the subproblem near a minimum and near a saddle point with every
-        ! Davidson-family subsystem solver
+        ! solve the subproblem near a minimum, near a saddle point and after a rejected
+        ! step with every Davidson-family subsystem solver
         do i_solver = 1, size(subsystem_solver_options)
             if (index(subsystem_solver_options(i_solver), "davidson") == 0) cycle
             call check_region("near minimum")
             call check_region("near saddle point")
+            call check_region("after rejected step")
         end do
 
         ! run level-shifted Davidson near the minimum with a trust radius shorter than
@@ -8270,6 +8590,32 @@ contains
                     "failing "// &
                     trim(fault_callback_names(fault_context%fault_callback))// &
                     " not reported with its origin."
+                test_level_shifted_davidson = .false.
+            end if
+        end do
+
+        ! reject the step of the refresh model with a Hessian linear transformation
+        ! which fails when it corrects the model, by returning an error and a value
+        ! that is not a number in turn, and check that the error of the reduced space
+        ! rebuilt after the rejected step is reported with its origin and the value
+        ! that is not a number as an error
+        do fault_kind = error_fault, nan_fault
+            call setup_settings(settings, refresh_context)
+            settings%grad_noise = .false.
+            settings%refresh_hess = .true.
+            call setup_refresh_context(refresh_context, func, h_diag)
+            refresh_context%correction_fault = fault_kind
+            obj_func_funptr => refresh_obj_func
+            hess_x_funptr => refresh_hess_x
+            state%trust_radius = 0.4_rp
+            call level_shifted_davidson( &
+                func, refresh_context%grad, norm2(refresh_context%grad), h_diag, &
+                n_param, obj_func_funptr, hess_x_funptr, settings, .false., state, &
+                solution, solution_norm, mu, unresolved_step, error)
+            if (error /= merge(error_hess_x + 1, 1_ip, fault_kind == error_fault)) then
+                write(stderr, *) "test_level_shifted_davidson failed: Hessian "// &
+                    "linear transformation of the rebuilt reduced space returning "// &
+                    trim(fault_kind_names(fault_kind))//" not reported."
                 test_level_shifted_davidson = .false.
             end if
         end do
@@ -8725,14 +9071,26 @@ contains
                         " solver"
             jacobi_davidson = index(subsystem_solver_options(i_solver), "jacobi") > 0
 
-            ! set up the Hartmann 6D function at the point
-            call setup_settings(settings, context)
-            call setup_hartmann6d_point(context, merge( &
-                near_minimum, near_saddle_point, region == "near minimum"), func, &
-                                        grad, h_diag)
-            grad_norm = norm2(grad)
-            obj_func_funptr => obj_func
-            hess_x_funptr => hess_x_fun
+            ! set up the Hartmann 6D function at the point or the refresh model, whose
+            ! step along the spurious negative curvature is rejected, for which the
+            ! Hessian refresh is requested
+            if (region == "after rejected step") then
+                call setup_settings(settings, refresh_context)
+                settings%refresh_hess = .true.
+                call setup_refresh_context(refresh_context, func, h_diag)
+                grad = refresh_context%grad
+                grad_norm = norm2(grad)
+                obj_func_funptr => refresh_obj_func
+                hess_x_funptr => refresh_hess_x
+            else
+                call setup_settings(settings, context)
+                call setup_hartmann6d_point(context, merge( &
+                    near_minimum, near_saddle_point, region == "near minimum"), func, &
+                                            grad, h_diag)
+                grad_norm = norm2(grad)
+                obj_func_funptr => obj_func
+                hess_x_funptr => hess_x_fun
+            end if
             settings%grad_noise = .false.
             settings%subsystem_solver = subsystem_solver_options(i_solver)
             settings%jacobi_davidson_start = 1
@@ -8789,6 +9147,30 @@ contains
                         trim(case_name)//"."
                     test_level_shifted_davidson = .false.
                 end if
+            case ("after rejected step")
+                if (refresh_context%n_obj_func_calls /= 2) then
+                    write(stderr, *) "test_level_shifted_davidson failed: Step of "// &
+                        "rebuilt reduced space not accepted right after the "// &
+                        "rejected step "//trim(case_name)//"."
+                    test_level_shifted_davidson = .false.
+                end if
+                if (state%micro_iteration < refresh_context%n_obj_func_calls) then
+                    write(stderr, *) "test_level_shifted_davidson failed: Micro "// &
+                        "iterations of the rejected step not counted "// &
+                        trim(case_name)//"."
+                    test_level_shifted_davidson = .false.
+                end if
+                if (.not. is_at_most( &
+                    norm2(grad + matmul(refresh_context%hess, solution)), &
+                    settings%local_red_factor * grad_norm)) then
+                    write(stderr, *) "test_level_shifted_davidson failed: Solution "// &
+                        "does not describe Newton step of corrected Hessian model "// &
+                        trim(case_name)//"."
+                    test_level_shifted_davidson = .false.
+                end if
+
+                ! the checks below only apply to the Hartmann 6D function
+                return
             end select
 
             ! the relative residual is that of the returned level-shifted Newton step
@@ -8839,7 +9221,7 @@ contains
         real(rp) :: func, ratio, solution_norm, metric_norm, double_well_grad(2), &
                     double_well_h_diag(2), double_well_solution(2)
         real(rp), dimension(n_param) :: grad, h_diag, solution
-        integer(ip) :: i, i_case, error
+        integer(ip) :: i, i_case, error, fault_kind
         logical :: unresolved_step
         procedure(obj_func_type), pointer :: obj_func_funptr
         procedure(hess_x_type), pointer :: hess_x_funptr
@@ -8848,6 +9230,7 @@ contains
         type(hartmann6d_context_type), target :: context
         type(hartmann6d_fault_context_type), target :: fault_context
         type(quadratic_context_type), target :: quadratic_context
+        type(refresh_context_type), target :: refresh_context
         type(double_well_state_context_type), target :: state_context
 
         ! assume tests pass
@@ -9340,6 +9723,68 @@ contains
             test_truncated_conjugate_gradient = .false.
         end if
 
+        ! run truncated conjugate gradient on the refresh model, whose step along the
+        ! spurious negative curvature of the uncorrected model is rejected, with the
+        ! Hessian refresh requested, and check that the subproblem is solved again with
+        ! the corrected model, whose interior Newton step is accepted right after the
+        ! rejected step, and that the micro iterations of both solutions are counted
+        call setup_settings(settings, refresh_context)
+        settings%grad_noise = .false.
+        settings%refresh_hess = .true.
+        call setup_refresh_context(refresh_context, func, h_diag)
+        obj_func_funptr => refresh_obj_func
+        hess_x_funptr => refresh_hess_x
+        state%trust_radius = 0.4_rp
+        call truncated_conjugate_gradient(func, refresh_context%grad, h_diag, n_param, &
+                                          obj_func_funptr, hess_x_funptr, settings, &
+                                          state, solution, solution_norm, &
+                                          unresolved_step, error)
+        if (error /= 0) then
+            write(stderr, *) "test_truncated_conjugate_gradient failed: Produced "// &
+                "error after rejected step with Hessian refresh."
+            test_truncated_conjugate_gradient = .false.
+        end if
+        if (refresh_context%n_obj_func_calls /= 2) then
+            write(stderr, *) "test_truncated_conjugate_gradient failed: Step of "// &
+                "the subproblem solved again not accepted right after the rejected "// &
+                "step with Hessian refresh."
+            test_truncated_conjugate_gradient = .false.
+        end if
+        if (state%micro_iteration < refresh_context%n_obj_func_calls) then
+            write(stderr, *) "test_truncated_conjugate_gradient failed: Micro "// &
+                "iterations of the rejected step not counted with Hessian refresh."
+            test_truncated_conjugate_gradient = .false.
+        end if
+        if (.not. is_at_most( &
+            norm2(refresh_context%grad + matmul(refresh_context%hess, solution)), &
+            1e-3_rp * norm2(refresh_context%grad))) then
+            write(stderr, *) "test_truncated_conjugate_gradient failed: Solution "// &
+                "does not describe Newton step of corrected Hessian model after "// &
+                "rejected step with Hessian refresh."
+            test_truncated_conjugate_gradient = .false.
+        end if
+
+        ! let the Hessian linear transformation of the refresh model fail when it
+        ! corrects the model, by returning an error and a value that is not a number in
+        ! turn, and check that the error of the subproblem solved again after the
+        ! rejected step is reported with its origin and the value that is not a number
+        ! as an error
+        do fault_kind = error_fault, nan_fault
+            call setup_refresh_context(refresh_context, func, h_diag)
+            refresh_context%correction_fault = fault_kind
+            state%trust_radius = 0.4_rp
+            call truncated_conjugate_gradient(func, refresh_context%grad, h_diag, &
+                                              n_param, obj_func_funptr, hess_x_funptr, &
+                                              settings, state, solution, &
+                                              solution_norm, unresolved_step, error)
+            if (error /= merge(error_hess_x + 1, 1_ip, fault_kind == error_fault)) then
+                write(stderr, *) "test_truncated_conjugate_gradient failed: "// &
+                    "Hessian linear transformation of the subproblem solved again "// &
+                    "returning "//trim(fault_kind_names(fault_kind))//" not reported."
+                test_truncated_conjugate_gradient = .false.
+            end if
+        end do
+
         ! solve the subproblem of the double well function with a state holding the
         ! values of an earlier subproblem and a Hessian linear transformation which
         ! reads the state through the pointer in its context, and check that the
@@ -9631,49 +10076,34 @@ contains
                                         verbosity_info, verbosity_debug
 
         ! the settings of the cases for the symmetry of the Hessian of the nested
-        ! stability check settings
-        character(len=*), parameter :: hess_symm_case_names(2) = &
-            [character(len=44) :: "non-symmetric Hessian of the solver", &
-             "non-symmetric Hessian of the nested settings"]
+        ! stability check settings and whether these treat it as symmetric
+        character(len=*), parameter :: hess_symm_case_names(3) = &
+            [character(len=57) :: "non-symmetric Hessian of the solver", &
+             "non-symmetric Hessian of the nested settings", &
+             "non-symmetric Hessian of the solver and a stability one"]
+        logical, parameter :: nested_hess_symm_ref(3) = [.false., .false., .true.]
         type(solver_settings_type) :: settings
-        type(test_context_type), target :: context, stability_context
+        type(test_context_type), target :: context
         integer(ip) :: i_case
 
         ! assume tests pass
         test_init_defaults = .true.
 
-        ! check that nested stability check settings without callback functions, a
-        ! convergence check or a context of their own, with a verbosity below the
-        ! solver's and an unset number of random trial vectors inherit the solver's
-        ! preconditioning, projection and logging functions, context and verbosity, but
-        ! not its convergence check, which judges the convergence of the optimization,
-        ! stop as soon as an instability is certain and use a single random trial
-        ! vector
+        ! check that nested stability check settings without callback functions or a
+        ! convergence check of their own, with a verbosity below the solver's and an
+        ! unset number of random trial vectors inherit the solver's callback functions,
+        ! which inherit_solver_callbacks lets them, and its verbosity, stop as soon as
+        ! an instability is certain and use a single random trial vector
         call setup_settings(settings, context)
         settings%precond => identity_precond
-        settings%project => identity_project
-        settings%conv_check => mock_conv_check
         settings%verbose = verbosity_debug
         settings%stability_settings%stop_on_instability = .false.
         settings%stability_settings%n_random_trial_vectors = -1
         call init_defaults(settings)
-        if (.not. associated(settings%stability_settings%precond, &
-                             identity_precond) .or. &
-            .not. associated(settings%stability_settings%project, &
-                             identity_project) .or. &
-            .not. associated(settings%stability_settings%logger, logger)) then
+        if (.not. associated(settings%stability_settings%precond, identity_precond)) &
+            then
             write(stderr, *) "test_init_defaults failed: Nested stability check "// &
                 "settings did not inherit the solver's callback functions."
-            test_init_defaults = .false.
-        end if
-        if (associated(settings%stability_settings%conv_check)) then
-            write(stderr, *) "test_init_defaults failed: Nested stability check "// &
-                "settings inherited the solver's convergence check."
-            test_init_defaults = .false.
-        end if
-        if (.not. associated(settings%stability_settings%context, context)) then
-            write(stderr, *) "test_init_defaults failed: Nested stability check "// &
-                "settings did not inherit the solver's context."
             test_init_defaults = .false.
         end if
         if (settings%stability_settings%verbose /= verbosity_debug) then
@@ -9692,39 +10122,16 @@ contains
             test_init_defaults = .false.
         end if
 
-        ! check that nested stability check settings with callback functions, a
-        ! convergence check and a context of their own, a logging function while the
-        ! solver has none, a verbosity above the solver's and no random trial vectors
-        ! keep all of these and do not stop as soon as an instability is certain
+        ! check that nested stability check settings with a convergence check of their
+        ! own, a verbosity above the solver's and no random trial vectors keep all of
+        ! these
         call setup_settings(settings, context)
-        settings%precond => mock_precond
-        settings%project => mock_project
-        settings%logger => null()
         settings%verbose = verbosity_info
-        settings%stability_settings%precond => identity_precond
-        settings%stability_settings%project => identity_project
-        settings%stability_settings%logger => logger
         settings%stability_settings%conv_check => mock_stability_conv_check
-        settings%stability_settings%context => stability_context
         settings%stability_settings%verbose = verbosity_debug
         settings%stability_settings%stop_on_instability = .false.
         settings%stability_settings%n_random_trial_vectors = 0
         call init_defaults(settings)
-        if (.not. associated(settings%stability_settings%precond, &
-                             identity_precond) .or. &
-            .not. associated(settings%stability_settings%project, &
-                             identity_project) .or. &
-            .not. associated(settings%stability_settings%logger, logger)) then
-            write(stderr, *) "test_init_defaults failed: Callback functions of "// &
-                "nested stability check settings replaced."
-            test_init_defaults = .false.
-        end if
-        if (.not. associated(settings%stability_settings%context, stability_context)) &
-            then
-            write(stderr, *) "test_init_defaults failed: Context of nested "// &
-                "stability check settings replaced."
-            test_init_defaults = .false.
-        end if
         if (settings%stability_settings%verbose /= verbosity_debug) then
             write(stderr, *) "test_init_defaults failed: Higher verbosity of "// &
                 "nested stability check settings replaced."
@@ -9742,9 +10149,10 @@ contains
         end if
 
         ! check that nested stability check settings without a convergence check of
-        ! their own treat the Hessian as non-symmetric if the solver or they do so and
-        ! then do not stop as soon as an instability is certain, which only the Ritz
-        ! values of a symmetric Hessian establish
+        ! their own treat the Hessian as non-symmetric if the solver does, unless the
+        ! internal stability check diagonalizes a Hessian of its own, or if they do so
+        ! themselves, and only stop as soon as an instability is certain for a
+        ! symmetric Hessian
         do i_case = 1, size(hess_symm_case_names)
             call setup_settings(settings, context)
             settings%stability_settings%stop_on_instability = .false.
@@ -9753,23 +10161,99 @@ contains
                 settings%hess_symm = .false.
             case (2)
                 settings%stability_settings%hess_symm = .false.
+            case (3)
+                settings%hess_symm = .false.
+                settings%stability_hess_x => hess_x_fun
             end select
             call init_defaults(settings)
-            if (settings%stability_settings%hess_symm) then
-                write(stderr, *) "test_init_defaults failed: Nested stability "// &
-                    "check settings treat the Hessian as symmetric for "// &
+            if (settings%stability_settings%hess_symm .neqv. &
+                nested_hess_symm_ref(i_case)) then
+                write(stderr, *) "test_init_defaults failed: Symmetry of the "// &
+                    "Hessian of nested stability check settings wrong for "// &
                     trim(hess_symm_case_names(i_case))//"."
                 test_init_defaults = .false.
             end if
-            if (settings%stability_settings%stop_on_instability) then
+            if (settings%stability_settings%stop_on_instability .neqv. &
+                nested_hess_symm_ref(i_case)) then
                 write(stderr, *) "test_init_defaults failed: Nested stability "// &
-                    "check settings stop on instability for "// &
+                    "check settings stop on instability wrongly for "// &
                     trim(hess_symm_case_names(i_case))//"."
                 test_init_defaults = .false.
             end if
         end do
 
     end function test_init_defaults
+
+    logical(c_bool) function test_inherit_solver_callbacks() bind(C)
+        !
+        ! this function tests the subroutine which lets the nested stability check
+        ! settings of solver settings inherit the solver's preconditioning, projection
+        ! and logging functions and its host context
+        !
+        use opentrustregion_core, only: solver_settings_type, inherit_solver_callbacks
+
+        type(solver_settings_type) :: settings
+        type(test_context_type), target :: context, stability_context
+
+        ! assume tests pass
+        test_inherit_solver_callbacks = .true.
+
+        ! nested settings without callback functions or a context of their own have to
+        ! inherit the solver's, but not its convergence check, which checks the
+        ! convergence of the solver
+        call setup_settings(settings, context)
+        settings%precond => identity_precond
+        settings%project => identity_project
+        settings%conv_check => mock_conv_check
+        call inherit_solver_callbacks(settings)
+        if (.not. associated(settings%stability_settings%precond, &
+                             identity_precond) .or. &
+            .not. associated(settings%stability_settings%project, &
+                             identity_project) .or. &
+            .not. associated(settings%stability_settings%logger, logger)) then
+            write(stderr, *) "test_inherit_solver_callbacks failed: Nested "// &
+                "settings did not inherit the solver's callback functions."
+            test_inherit_solver_callbacks = .false.
+        end if
+        if (.not. associated(settings%stability_settings%context, context)) then
+            write(stderr, *) "test_inherit_solver_callbacks failed: Nested "// &
+                "settings did not inherit the solver's context."
+            test_inherit_solver_callbacks = .false.
+        end if
+        if (associated(settings%stability_settings%conv_check)) then
+            write(stderr, *) "test_inherit_solver_callbacks failed: Nested "// &
+                "settings inherited the solver's convergence check."
+            test_inherit_solver_callbacks = .false.
+        end if
+
+        ! nested settings with callback functions and a context of their own have to
+        ! keep these
+        call setup_settings(settings, context)
+        settings%precond => mock_precond
+        settings%project => mock_project
+        settings%stability_settings%precond => identity_precond
+        settings%stability_settings%project => identity_project
+        settings%stability_settings%logger => discarding_logger
+        settings%stability_settings%context => stability_context
+        call inherit_solver_callbacks(settings)
+        if (.not. associated(settings%stability_settings%precond, &
+                             identity_precond) .or. &
+            .not. associated(settings%stability_settings%project, &
+                             identity_project) .or. &
+            .not. associated(settings%stability_settings%logger, discarding_logger)) &
+            then
+            write(stderr, *) "test_inherit_solver_callbacks failed: Callback "// &
+                "functions of nested settings replaced."
+            test_inherit_solver_callbacks = .false.
+        end if
+        if (.not. associated(settings%stability_settings%context, stability_context)) &
+            then
+            write(stderr, *) "test_inherit_solver_callbacks failed: Context of "// &
+                "nested settings replaced."
+            test_inherit_solver_callbacks = .false.
+        end if
+
+    end function test_inherit_solver_callbacks
 
     logical(c_bool) function test_solver_sanity_check() bind(C)
         !

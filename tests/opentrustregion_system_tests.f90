@@ -432,6 +432,10 @@ contains
                 solver_settings%stability = .true.
             case ("non-symmetric Hessian")
                 solver_settings%hess_symm = .false.
+            case ("Hessian refresh")
+                solver_settings%refresh_hess = .true.
+            case ("stability check Hessian")
+                solver_settings%stability_hess_x => hess_x_fun
             case default
                 solver_settings%subsystem_solver = option
                 if (index(option, "jacobi-davidson") == 1) &
@@ -683,6 +687,29 @@ contains
             "h2o_fb_solver_hess_symm", "non-symmetric Hessian"), kind=c_bool)
 
     end function test_h2o_fb_solver_hess_symm
+
+    logical(c_bool) function test_h2o_fb_solver_refresh_hess() bind(C)
+        !
+        ! this function tests the solver for the Foster-Boys localization of the
+        ! occupied orbitals of water with the Hessian information of the subsystem
+        ! solver rebuilt after every rejected trust-region step
+        !
+        test_h2o_fb_solver_refresh_hess = logical(check_h2o_fb_solver( &
+            "h2o_fb_solver_refresh_hess", "Hessian refresh"), kind=c_bool)
+
+    end function test_h2o_fb_solver_refresh_hess
+
+    logical(c_bool) function test_h2o_fb_solver_stability_hess_x() bind(C)
+        !
+        ! this function tests the solver for the Foster-Boys localization of the
+        ! occupied orbitals of water with a separate Hessian linear transformation for
+        ! the internal stability check, which runs at the saddle point the solver starts
+        ! from
+        !
+        test_h2o_fb_solver_stability_hess_x = logical(check_h2o_fb_solver( &
+            "h2o_fb_solver_stability_hess_x", "stability check Hessian"), kind=c_bool)
+
+    end function test_h2o_fb_solver_stability_hess_x
 
     logical(c_bool) function test_h2o_fb_stability_check_default() bind(C)
         !

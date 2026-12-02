@@ -66,7 +66,8 @@ contains
         !
         use opentrustregion_core, only: update_orbs_type, obj_func_type
         use test_reference, only: check_update_orbs_funptr, check_obj_func_funptr, &
-                                  check_precond_funptr, check_project_funptr, &
+                                  check_hess_x_funptr, check_precond_funptr, &
+                                  check_project_funptr, &
                                   check_get_extra_trial_vectors_funptr, &
                                   check_conv_check_funptr, n_param_ref => n_param
 
@@ -74,7 +75,7 @@ contains
         procedure(obj_func_type), intent(in), pointer :: obj_func_funptr
         integer(ip), intent(in) :: n_param
         integer(ip), intent(out) :: error
-        type(solver_settings_type), intent(in), optional :: settings
+        class(solver_settings_type), intent(in), optional :: settings
         type(solver_state_type), intent(out), target, optional :: state
 
         ! assume tests pass
@@ -127,6 +128,12 @@ contains
             if (.not. check_conv_check_funptr(settings%conv_check, "solver_c_wrapper", &
                                               " by given convergence check function", &
                                               settings%context)) test_passed = .false.
+        end if
+        if (associated(settings%stability_hess_x)) then
+            if (.not. check_hess_x_funptr( &
+                settings%stability_hess_x, "solver_c_wrapper", &
+                " by given stability check Hessian linear transformation subroutine", &
+                settings%context, 5.0_rp)) test_passed = .false.
         end if
         if (associated(settings%logger)) call settings%logger("test", settings%context)
 

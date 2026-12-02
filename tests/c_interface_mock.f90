@@ -42,11 +42,11 @@ contains
         !
         use c_interface, only: solver_settings_type_c, solver_state_type_c, &
                                logger_c_type, obj_func_c_type
-        use test_reference, only: check_update_orbs_c_funptr, check_obj_func_c_funptr, &
-                                  check_precond_c_funptr, check_project_c_funptr, &
-                                  check_get_extra_trial_vectors_c_funptr, &
-                                  check_conv_check_c_funptr, &
-                                  get_reference_solver_state_values, operator(/=)
+        use test_reference, only: &
+            check_update_orbs_c_funptr, check_obj_func_c_funptr, &
+            check_hess_x_c_funptr, check_precond_c_funptr, check_project_c_funptr, &
+            check_get_extra_trial_vectors_c_funptr, check_conv_check_c_funptr, &
+            get_reference_solver_state_values, operator(/=)
 
         type(c_funptr), intent(in), value :: update_orbs_c_funptr, obj_func_c_funptr
         integer(c_ip), intent(in), value :: n_param_c
@@ -118,6 +118,12 @@ contains
             if (.not. check_conv_check_c_funptr( &
                 settings_c%conv_check, "solver_py_interface", " by given "// &
                 "convergence check function", context)) test_solver_interface = .false.
+
+            ! test passed stability check Hessian linear transformation function
+            if (.not. check_hess_x_c_funptr( &
+                settings_c%stability_hess_x, "solver_py_interface", &
+                " by given stability check Hessian linear transformation function", &
+                context)) test_solver_interface = .false.
 
             ! get Fortran pointer to passed logging function and call it
             message = "test"//c_null_char

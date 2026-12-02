@@ -37,9 +37,9 @@ module c_interface
                                     hess_x_c_funptr, context_c) result(error) bind(C)
             import :: c_rp, c_funptr, c_ip, c_ptr
 
-            real(c_rp), intent(in) :: kappa_c(*)
+            real(c_rp), intent(in), target :: kappa_c(*)
             real(c_rp), intent(out) :: func_c
-            real(c_rp), intent(out) :: grad_c(*), h_diag_c(*)
+            real(c_rp), intent(out), target :: grad_c(*), h_diag_c(*)
             type(c_funptr), intent(inout) :: hess_x_c_funptr
             type(c_ptr), intent(in), value :: context_c
             integer(c_ip) :: error
@@ -50,8 +50,8 @@ module c_interface
         function hess_x_c_type(x_c, hess_x_c, context_c) result(error) bind(C)
             import :: c_rp, c_ip, c_ptr
 
-            real(c_rp), intent(in) :: x_c(*)
-            real(c_rp), intent(out) :: hess_x_c(*)
+            real(c_rp), intent(in), target :: x_c(*)
+            real(c_rp), intent(out), target :: hess_x_c(*)
             type(c_ptr), intent(in), value :: context_c
             integer(c_ip) :: error
         end function hess_x_c_type
@@ -61,7 +61,7 @@ module c_interface
         function obj_func_c_type(kappa_c, func, context_c) result(error) bind(C)
             import :: c_rp, c_ip, c_ptr
 
-            real(c_rp), intent(in) :: kappa_c(*)
+            real(c_rp), intent(in), target :: kappa_c(*)
             real(c_rp), intent(out) :: func
             type(c_ptr), intent(in), value :: context_c
             integer(c_ip) :: error
@@ -73,8 +73,9 @@ module c_interface
             result(error) bind(C)
             import :: c_rp, c_ip, c_ptr
 
-            real(c_rp), intent(in) :: residual_c(*), mu_c
-            real(c_rp), intent(out) :: precond_residual_c(*)
+            real(c_rp), intent(in), target :: residual_c(*)
+            real(c_rp), intent(in) :: mu_c
+            real(c_rp), intent(out), target :: precond_residual_c(*)
             type(c_ptr), intent(in), value :: context_c
             integer(c_ip) :: error
         end function precond_c_type
@@ -137,9 +138,10 @@ module c_interface
         type(stability_state_type_c) :: stability_state
     end type
 
-    ! bundle of the C callback functions belonging to a single call, together with
-    ! the host context and, if the host gave a record of the state, the state of the
-    ! call and this record, into which the state is copied
+    ! bundle of the C callback functions of a call of an entry point, or of the solver
+    ! settings an extension holder keeps for every call until the extension is
+    ! released, together with the host context and, if the host gave a record of the
+    ! state, the state of the call and this record, into which the state is copied
     type :: c_callbacks_type
         procedure(update_orbs_c_type), pointer, nopass :: update_orbs => null()
         procedure(hess_x_c_type), pointer, nopass :: hess_x => null()
@@ -149,6 +151,7 @@ module c_interface
         procedure(get_extra_trial_vectors_c_type), pointer, nopass :: &
             get_extra_trial_vectors => null()
         procedure(conv_check_c_type), pointer, nopass :: conv_check => null()
+        procedure(hess_x_c_type), pointer, nopass :: stability_hess_x => null()
         procedure(logger_c_type), pointer, nopass :: logger => null()
         type(c_ptr) :: host_context = c_null_ptr
         type(c_callbacks_type), pointer :: stability => null()
@@ -171,8 +174,10 @@ module c_interface
 
     ! derived type for solver settings
     type, bind(C) :: solver_settings_type_c
-        type(c_funptr) :: precond, project, get_extra_trial_vectors, conv_check, logger
-        logical(c_bool) :: stability, line_search, grad_noise, hess_symm, initialized
+        type(c_funptr) :: precond, project, get_extra_trial_vectors, conv_check, &
+                          stability_hess_x, logger
+        logical(c_bool) :: stability, line_search, refresh_hess, grad_noise, &
+                           hess_symm, initialized
         real(c_rp) :: conv_tol, start_trust_radius, global_red_factor, local_red_factor
         integer(c_ip) :: n_random_trial_vectors, n_extra_trial_vectors, n_macro, &
                          n_micro, jacobi_davidson_start, seed, verbose
@@ -194,6 +199,8 @@ module c_interface
     procedure(project_type), pointer :: project_f_wrapper_ptr => project_f_wrapper
     procedure(conv_check_type), pointer :: conv_check_f_wrapper_ptr => &
         conv_check_f_wrapper
+    procedure(hess_x_type), pointer :: stability_hess_x_f_wrapper_ptr => &
+        stability_hess_x_f_wrapper
     procedure(get_extra_trial_vectors_type), pointer :: &
         get_extra_trial_vectors_f_wrapper_ptr => get_extra_trial_vectors_f_wrapper
     procedure(logger_type), pointer :: logger_f_wrapper_ptr => logger_f_wrapper
@@ -217,9 +224,8 @@ contains
         !
         ! this function exposes a Fortran-implemented solver subroutine to C
         !
-        use opentrustregion_core, only: &
-            solver_settings_type, stderr, settings_uninitialized_warning_msg, &
-            stability_settings_uninitialized_warning_msg, error_solver, verbosity_error
+        use opentrustregion_core, only: solver_settings_type, error_solver, &
+                                        verbosity_error
 
         type(c_funptr), intent(in), value :: update_orbs_c_funptr, obj_func_c_funptr
         integer(c_ip), intent(in), value :: n_param_c
@@ -246,11 +252,6 @@ contains
         ! bundle the C function pointers
         call c_f_procpointer(cptr=update_orbs_c_funptr, fptr=callbacks%update_orbs)
         call c_f_procpointer(cptr=obj_func_c_funptr, fptr=callbacks%obj_func)
-        call store_optional_c_callbacks( &
-            callbacks, local_settings_c%initialized, local_settings_c%precond, &
-            local_settings_c%project, local_settings_c%get_extra_trial_vectors, &
-            local_settings_c%conv_check, local_settings_c%logger, &
-            local_settings_c%context)
 
         ! let the bundle refer to the state and to the host's record, if one is given,
         ! so that the state is copied into it before every callback function
@@ -259,21 +260,6 @@ contains
             call c_f_pointer(cptr=state_c_ptr, fptr=callbacks%solver_state_c)
         end if
 
-        ! the solver lets the internal stability check inherit its optional callback
-        ! functions when the nested settings do not provide their own, so the nested
-        ! bundle starts as a copy of the solver's and only the provided ones override
-        stability_callbacks = callbacks
-        call store_optional_c_callbacks( &
-            stability_callbacks, local_settings_c%initialized .and. &
-            local_settings_c%stability_settings%initialized, &
-            local_settings_c%stability_settings%precond, &
-            local_settings_c%stability_settings%project, &
-            local_settings_c%stability_settings%get_extra_trial_vectors, &
-            local_settings_c%stability_settings%conv_check, &
-            local_settings_c%stability_settings%logger, &
-            local_settings_c%stability_settings%context)
-        callbacks%stability => stability_callbacks
-
         ! associate procedure pointer to wrapper function
         update_orbs => update_orbs_f_wrapper
         obj_func => obj_func_f_wrapper
@@ -281,26 +267,10 @@ contains
         ! convert dummy argument to Fortran kind
         n_param = int(n_param_c, kind=ip)
 
-        ! convert settings and hand the bundles to the callback wrappers as opaque
-        ! context
-        settings = local_settings_c
-        settings%context => callbacks
-        settings%stability_settings%context => stability_callbacks
-
-        ! the conversion replaces settings that were not initialized by the default
-        ! settings, so the warning is printed here regardless of the verbosity, through
-        ! the logging function of the solver settings or on stderr since settings that
-        ! were not initialized provide none
-        if (.not. local_settings_c%initialized) then
-            write(stderr, '(A)') " "//settings_uninitialized_warning_msg
-        else if (.not. local_settings_c%stability_settings%initialized) then
-            if (associated(settings%logger)) then
-                call settings%logger( &
-                    " "//stability_settings_uninitialized_warning_msg, settings%context)
-            else
-                write(stderr, '(A)') " "//stability_settings_uninitialized_warning_msg
-            end if
-        end if
+        ! convert settings, whose optional callback functions and host contexts join
+        ! the bundles of the solver and of the internal stability check
+        call convert_solver_settings_c(local_settings_c, settings, callbacks, &
+                                       stability_callbacks)
 
         ! the solver can not run without an orbital update and an objective function
         if (.not. (c_associated(update_orbs_c_funptr) .and. &
@@ -363,7 +333,7 @@ contains
         call store_optional_c_callbacks( &
             callbacks, local_settings_c%initialized, local_settings_c%precond, &
             local_settings_c%project, local_settings_c%get_extra_trial_vectors, &
-            local_settings_c%conv_check, local_settings_c%logger, &
+            local_settings_c%conv_check, c_null_funptr, local_settings_c%logger, &
             local_settings_c%context)
 
         ! let the bundle refer to the state and to the host's record, if one is given,
@@ -418,10 +388,69 @@ contains
 
     end function stability_check_c_wrapper
 
+    subroutine convert_solver_settings_c(settings_c, settings, callbacks, &
+                                         stability_callbacks)
+        !
+        ! this subroutine converts C solver settings to Fortran, stores their optional
+        ! callback functions and host contexts in the callback bundles of the solver
+        ! and of its internal stability check, which the converted settings hand to the
+        ! callback wrappers as opaque context, and prints the warning for settings that
+        ! were not initialized, which the conversion replaces by the default settings
+        !
+        use opentrustregion_core, only: solver_settings_type, &
+                                        warn_uninitialized_settings, &
+                                        settings_uninitialized_warning_msg, &
+                                        stability_settings_uninitialized_warning_msg
+
+        type(solver_settings_type_c), intent(in) :: settings_c
+        type(solver_settings_type), intent(out) :: settings
+        type(c_callbacks_type), intent(inout), target :: callbacks, stability_callbacks
+
+        ! store the optional C function pointers and the host context in the bundle,
+        ! which may already hold others
+        call store_optional_c_callbacks( &
+            callbacks, settings_c%initialized, settings_c%precond, settings_c%project, &
+            settings_c%get_extra_trial_vectors, settings_c%conv_check, &
+            settings_c%stability_hess_x, settings_c%logger, settings_c%context)
+
+        ! the solver lets the internal stability check inherit its optional callback
+        ! functions when the nested settings do not provide their own, so the nested
+        ! bundle starts as a copy of the solver's and only the provided ones override
+        stability_callbacks = callbacks
+        call store_optional_c_callbacks( &
+            stability_callbacks, &
+            settings_c%initialized .and. settings_c%stability_settings%initialized, &
+            settings_c%stability_settings%precond, &
+            settings_c%stability_settings%project, &
+            settings_c%stability_settings%get_extra_trial_vectors, &
+            settings_c%stability_settings%conv_check, c_null_funptr, &
+            settings_c%stability_settings%logger, settings_c%stability_settings%context)
+        callbacks%stability => stability_callbacks
+
+        ! convert settings and hand the bundles to the callback wrappers as opaque
+        ! context
+        settings = settings_c
+        settings%context => callbacks
+        settings%stability_settings%context => stability_callbacks
+
+        ! the conversion replaces settings that were not initialized by the default
+        ! settings, so the warning is printed here regardless of the verbosity, through
+        ! the logging function of the converted settings or on stderr since settings
+        ! that were not initialized provide none
+        if (.not. settings_c%initialized) then
+            call warn_uninitialized_settings(settings, &
+                                             settings_uninitialized_warning_msg)
+        else if (.not. settings_c%stability_settings%initialized) then
+            call warn_uninitialized_settings( &
+                settings, stability_settings_uninitialized_warning_msg)
+        end if
+
+    end subroutine convert_solver_settings_c
+
     subroutine store_optional_c_callbacks( &
         callbacks, initialized, precond_c_funptr, project_c_funptr, &
-        get_extra_trial_vectors_c_funptr, conv_check_c_funptr, logger_c_funptr, &
-        context_c)
+        get_extra_trial_vectors_c_funptr, conv_check_c_funptr, &
+        stability_hess_x_c_funptr, logger_c_funptr, context_c)
         !
         ! this subroutine stores the optional C callback functions and the host context
         ! of C settings in a callback bundle, skipping the ones that were not provided
@@ -429,9 +458,9 @@ contains
         !
         type(c_callbacks_type), intent(inout) :: callbacks
         logical(c_bool), intent(in) :: initialized
-        type(c_funptr), intent(in) :: precond_c_funptr, project_c_funptr, &
-                                      get_extra_trial_vectors_c_funptr, &
-                                      conv_check_c_funptr, logger_c_funptr
+        type(c_funptr), intent(in) :: &
+            precond_c_funptr, project_c_funptr, get_extra_trial_vectors_c_funptr, &
+            conv_check_c_funptr, stability_hess_x_c_funptr, logger_c_funptr
         type(c_ptr), intent(in) :: context_c
 
         ! settings that were not initialized are replaced by the default settings and
@@ -451,6 +480,8 @@ contains
                                  fptr=callbacks%get_extra_trial_vectors)
         if (c_associated(conv_check_c_funptr)) &
             call c_f_procpointer(cptr=conv_check_c_funptr, fptr=callbacks%conv_check)
+        if (c_associated(stability_hess_x_c_funptr)) call c_f_procpointer( &
+            cptr=stability_hess_x_c_funptr, fptr=callbacks%stability_hess_x)
         if (c_associated(logger_c_funptr)) &
             call c_f_procpointer(cptr=logger_c_funptr, fptr=callbacks%logger)
 
@@ -472,9 +503,12 @@ contains
 
     end subroutine copy_state_to_c
 
-    subroutine update_orbs_f_wrapper(kappa, func, grad, h_diag, hess_x, error, context)
+    recursive subroutine update_orbs_f_wrapper(kappa, func, grad, h_diag, hess_x, &
+                                               error, context)
         !
-        ! this subroutine exposes a C-implemented orbital update function to Fortran
+        ! this subroutine exposes a C-implemented orbital update function to Fortran,
+        ! recursively since the orbital update of an extension object the solver calls
+        ! through it for C hosts can call the host's through it too
         !
         real(rp), intent(in), target :: kappa(:)
         real(rp), intent(out) :: func
@@ -493,7 +527,7 @@ contains
         ! through the associate name of the context
         hess_x_c_funptr = c_null_funptr
         select type (callbacks => context)
-        type is (c_callbacks_type)
+        class is (c_callbacks_type)
             call copy_state_to_c(callbacks)
             error_c = callbacks%update_orbs(kappa, func, grad, h_diag, &
                                             hess_x_c_funptr, callbacks%host_context)
@@ -522,35 +556,58 @@ contains
 
     end subroutine update_orbs_f_wrapper
 
-    subroutine hess_x_f_wrapper(x, hess_x, error, context)
+    recursive subroutine hess_x_f_wrapper(x, hess_x, error, context)
         !
         ! this subroutine exposes a C-implemented Hessian linear transformation to
-        ! Fortran
+        ! Fortran, recursively since the Hessian linear transformation of an extension
+        ! object the solver calls through it for C hosts can call the initial Hessian
+        ! of the host through it too
         !
         real(rp), intent(in), target :: x(:)
         real(rp), intent(out), target :: hess_x(:)
         integer(ip), intent(out) :: error
         class(*), intent(in), pointer :: context
 
+        ! call C function
+        select type (callbacks => context)
+        class is (c_callbacks_type)
+            call copy_state_to_c(callbacks)
+            call hess_x_f_wrapper_impl(callbacks%hess_x, x, hess_x, error, &
+                                       callbacks%host_context)
+        class default
+            error = 1
+        end select
+
+    end subroutine hess_x_f_wrapper
+
+    recursive subroutine hess_x_f_wrapper_impl(hess_x_funptr, x, hess_x, error, &
+                                               host_context)
+        !
+        ! this subroutine calls the C Hessian linear transformation of a given function
+        ! pointer, which receives the given host context, recursively since the
+        ! wrappers calling it are re-entered
+        !
+        procedure(hess_x_c_type), intent(in), pointer :: hess_x_funptr
+        real(rp), intent(in), target :: x(:)
+        real(rp), intent(out), target :: hess_x(:)
+        integer(ip), intent(out) :: error
+        type(c_ptr), intent(in) :: host_context
+
         integer(c_ip) :: error_c
 
         ! call C function
-        select type (callbacks => context)
-        type is (c_callbacks_type)
-            call copy_state_to_c(callbacks)
-            error_c = callbacks%hess_x(x, hess_x, callbacks%host_context)
-        class default
-            error_c = 1
-        end select
+        error_c = hess_x_funptr(x, hess_x, host_context)
 
         ! convert error code to Fortran kind
         error = int(error_c, kind=ip)
 
-    end subroutine hess_x_f_wrapper
+    end subroutine hess_x_f_wrapper_impl
 
-    function obj_func_f_wrapper(kappa, error, context) result(obj_func)
+    recursive function obj_func_f_wrapper(kappa, error, context) result(obj_func)
         !
-        ! this function exposes a C-implemented objective function to Fortran
+        ! this function exposes a C-implemented objective function to Fortran,
+        ! recursively since the objective function of an extension object the solver
+        ! calls through it for C hosts can call the host's through it too
         !
         real(rp), intent(in), target :: kappa(:)
         integer(ip), intent(out) :: error
@@ -562,7 +619,7 @@ contains
         ! call obj_func C function
         obj_func = 0.0_rp
         select type (callbacks => context)
-        type is (c_callbacks_type)
+        class is (c_callbacks_type)
             call copy_state_to_c(callbacks)
             error_c = callbacks%obj_func(kappa, obj_func, callbacks%host_context)
         class default
@@ -574,9 +631,13 @@ contains
 
     end function obj_func_f_wrapper
 
-    subroutine precond_f_wrapper(residual, mu, precond_residual, error, context)
+    recursive subroutine precond_f_wrapper(residual, mu, precond_residual, error, &
+                                           context)
         !
-        ! this subroutine exposes a C-implemented preconditioner function to Fortran
+        ! this subroutine exposes a C-implemented preconditioner function to Fortran,
+        ! recursively since the preconditioner of an extension object the solver calls
+        ! through it for C hosts can call the preconditioner of the host's initial
+        ! Hessian through it too
         !
         real(rp), intent(in), target :: residual(:)
         real(rp), intent(in) :: mu
@@ -588,7 +649,7 @@ contains
 
         ! call precond C function
         select type (callbacks => context)
-        type is (c_callbacks_type)
+        class is (c_callbacks_type)
             call copy_state_to_c(callbacks)
             error_c = callbacks%precond(residual, mu, precond_residual, &
                                         callbacks%host_context)
@@ -601,9 +662,11 @@ contains
 
     end subroutine precond_f_wrapper
 
-    subroutine project_f_wrapper(vector, error, context)
+    recursive subroutine project_f_wrapper(vector, error, context)
         !
-        ! this subroutine exposes a C-implemented projection function to Fortran
+        ! this subroutine exposes a C-implemented projection function to Fortran,
+        ! recursively since the projection of an extension object the solver calls
+        ! through it for C hosts can call the host's through it too
         !
         real(rp), intent(inout), target :: vector(:)
         integer(ip), intent(out) :: error
@@ -613,7 +676,7 @@ contains
 
         ! call project C function
         select type (callbacks => context)
-        type is (c_callbacks_type)
+        class is (c_callbacks_type)
             call copy_state_to_c(callbacks)
             error_c = callbacks%project(vector, callbacks%host_context)
         class default
@@ -639,7 +702,7 @@ contains
         ! call conv_check C function
         converged_c = .false._c_bool
         select type (callbacks => context)
-        type is (c_callbacks_type)
+        class is (c_callbacks_type)
             call copy_state_to_c(callbacks)
             error_c = callbacks%conv_check(converged_c, callbacks%host_context)
         class default
@@ -651,6 +714,28 @@ contains
         error = int(error_c, kind=ip)
 
     end function conv_check_f_wrapper
+
+    subroutine stability_hess_x_f_wrapper(x, hess_x, error, context)
+        !
+        ! this subroutine exposes a C-implemented stability check Hessian linear
+        ! transformation to Fortran
+        !
+        real(rp), intent(in), target :: x(:)
+        real(rp), intent(out), target :: hess_x(:)
+        integer(ip), intent(out) :: error
+        class(*), intent(in), pointer :: context
+
+        ! call C function
+        select type (callbacks => context)
+        class is (c_callbacks_type)
+            call copy_state_to_c(callbacks)
+            call hess_x_f_wrapper_impl(callbacks%stability_hess_x, x, hess_x, error, &
+                                       callbacks%host_context)
+        class default
+            error = 1
+        end select
+
+    end subroutine stability_hess_x_f_wrapper
 
     subroutine get_extra_trial_vectors_f_wrapper(trial_vectors, error, context)
         !
@@ -664,7 +749,7 @@ contains
 
         ! call get_extra_trial_vectors C function
         select type (callbacks => context)
-        type is (c_callbacks_type)
+        class is (c_callbacks_type)
             call copy_state_to_c(callbacks)
             error_c = callbacks%get_extra_trial_vectors(trial_vectors, size( &
                 trial_vectors, 2, kind=c_ip), callbacks%host_context)
@@ -699,7 +784,7 @@ contains
 
         ! call logging C function
         select type (callbacks => context)
-        type is (c_callbacks_type)
+        class is (c_callbacks_type)
             call copy_state_to_c(callbacks)
             call callbacks%logger(message_c, callbacks%host_context)
         end select
@@ -807,6 +892,11 @@ contains
             else
                 settings%conv_check => null()
             end if
+            if (c_associated(settings_c%stability_hess_x)) then
+                settings%stability_hess_x => stability_hess_x_f_wrapper
+            else
+                settings%stability_hess_x => null()
+            end if
             if (c_associated(settings_c%logger)) then
                 settings%logger => logger_f_wrapper
             else
@@ -816,6 +906,7 @@ contains
             ! convert logicals
             settings%stability = logical(settings_c%stability)
             settings%line_search = logical(settings_c%line_search)
+            settings%refresh_hess = logical(settings_c%refresh_hess)
             settings%grad_noise = logical(settings_c%grad_noise)
             settings%hess_symm = logical(settings_c%hess_symm)
 
@@ -930,11 +1021,13 @@ contains
         settings_c%project = c_null_funptr
         settings_c%get_extra_trial_vectors = c_null_funptr
         settings_c%conv_check = c_null_funptr
+        settings_c%stability_hess_x = c_null_funptr
         settings_c%logger = c_null_funptr
 
         ! convert logicals
         settings_c%stability = logical(settings%stability, kind=c_bool)
         settings_c%line_search = logical(settings%line_search, kind=c_bool)
+        settings_c%refresh_hess = logical(settings%refresh_hess, kind=c_bool)
         settings_c%grad_noise = logical(settings%grad_noise, kind=c_bool)
         settings_c%hess_symm = logical(settings%hess_symm, kind=c_bool)
 

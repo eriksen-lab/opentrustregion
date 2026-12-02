@@ -112,10 +112,12 @@ typedef struct {
   project_fp project;
   get_extra_trial_vectors_fp get_extra_trial_vectors;
   conv_check_fp conv_check;
+  hess_x_fp stability_hess_x;
   logger_fp logger;
 
   c_bool stability;
   c_bool line_search;
+  c_bool refresh_hess;
   c_bool grad_noise;
   c_bool hess_symm;
   c_bool initialized;
