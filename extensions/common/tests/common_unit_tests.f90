@@ -606,6 +606,52 @@ contains
 
     end subroutine mock_evaluate_dm_os
 
+    subroutine mock_evaluate_dm_no_response_cs(dm, energy, fock, get_response_funptr, &
+                                               error, context)
+        !
+        ! this subroutine is a mock density matrix evaluating function for the
+        ! closed-shell case which returns the energy and a Fock matrix but leaves a
+        ! requested response function as it is, as a host that forgets to set it does
+        !
+        use otr_common, only: get_response_cs_type
+
+        real(rp), intent(in), target, contiguous :: dm(:, :)
+        real(rp), intent(out) :: energy
+        real(rp), intent(out), optional, target, contiguous :: fock(:, :)
+        procedure(get_response_cs_type), intent(out), optional, pointer :: &
+            get_response_funptr
+        integer(ip), intent(out) :: error
+        class(*), intent(in), pointer :: context
+
+        error = 0
+        energy = sum(dm)
+        if (present(fock)) fock = mock_factor(mock_fock_factor) * dm
+
+    end subroutine mock_evaluate_dm_no_response_cs
+
+    subroutine mock_evaluate_dm_no_response_os(dm, energy, fock, get_response_funptr, &
+                                               error, context)
+        !
+        ! this subroutine is a mock density matrix evaluating function for the
+        ! open-shell case which returns the energy and a Fock matrix but leaves a
+        ! requested response function as it is, as a host that forgets to set it does
+        !
+        use otr_common, only: get_response_os_type
+
+        real(rp), intent(in), target :: dm(:, :, :)
+        real(rp), intent(out) :: energy
+        real(rp), intent(out), optional, target :: fock(:, :, :)
+        procedure(get_response_os_type), intent(out), optional, pointer :: &
+            get_response_funptr
+        integer(ip), intent(out) :: error
+        class(*), intent(in), pointer :: context
+
+        error = 0
+        energy = sum(dm)
+        if (present(fock)) fock = mock_factor(mock_fock_factor) * dm
+
+    end subroutine mock_evaluate_dm_no_response_os
+
     subroutine mock_basis_update_orbs(self, kappa, func, grad, h_diag, hess_x_funptr, &
                                       error, context)
         !
@@ -1227,6 +1273,26 @@ contains
             test_passed = .false.
         end if
         context%nan_output = 0
+
+        ! let the function return no response function although one was requested,
+        ! leaving the pointer associated with the response function of an earlier call,
+        ! which has to be reported with the origin of the object and an error message
+        evaluate_dm_cs => mock_evaluate_dm_no_response_cs
+        evaluate_dm_os => mock_evaluate_dm_no_response_os
+        get_response_cs => mock_get_response_cs
+        get_response_os => mock_get_response_os
+        context%log_message = ""
+        call evaluate()
+        if (error /= error_origin + 1) then
+            write(stderr, *) "test_"//test_name//" failed: Missing response "// &
+                "function not reported with the origin of the object"//suffix
+            test_passed = .false.
+        end if
+        if (len_trim(context%log_message) == 0) then
+            write(stderr, *) "test_"//test_name//" failed: No error message "// &
+                "printed for a missing response function"//suffix
+            test_passed = .false.
+        end if
 
     contains
 

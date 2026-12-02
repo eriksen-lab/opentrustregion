@@ -30,7 +30,8 @@ module otr_common_c_interface_unit_tests
     ! create function pointers to ensure that routines comply with interface
     procedure(evaluate_dm_c_type), pointer :: &
         mock_evaluate_dm_cs_ptr => mock_evaluate_dm_cs, &
-        mock_evaluate_dm_os_ptr => mock_evaluate_dm_os
+        mock_evaluate_dm_os_ptr => mock_evaluate_dm_os, &
+        mock_evaluate_dm_no_response_ptr => mock_evaluate_dm_no_response
     procedure(get_response_c_type), pointer :: &
         mock_get_response_cs_ptr => mock_get_response_cs, &
         mock_get_response_os_ptr => mock_get_response_os
@@ -102,6 +103,25 @@ contains
         error = host_context_error(context_c)
 
     end function mock_evaluate_dm_os
+
+    function mock_evaluate_dm_no_response(dm_ao, energy, fock, get_response_c_funptr, &
+                                          context_c) result(error) bind(C)
+        !
+        ! this function is a test function for the density matrix evaluating C function
+        ! which succeeds but leaves a requested response C function as it is, as a host
+        ! that forgets to set it does
+        !
+        real(c_rp), intent(in), target :: dm_ao(*)
+        real(c_rp), intent(out) :: energy
+        real(c_rp), intent(out), optional :: fock(*)
+        type(c_funptr), intent(out), optional :: get_response_c_funptr
+        type(c_ptr), intent(in), value :: context_c
+        integer(c_ip) :: error
+
+        energy = dm_ao(1)
+        error = 0
+
+    end function mock_evaluate_dm_no_response
 
     function mock_get_response_cs(dm_ao, response, context_c) result(error) bind(C)
         !
@@ -1489,7 +1509,8 @@ contains
         !
         use otr_common, only: evaluate_dm_cs_type, get_response_cs_type
         use otr_common_c_interface, only: orbital_c_callbacks_type, &
-                                          evaluate_dm_cs_f_wrapper
+                                          evaluate_dm_cs_f_wrapper, &
+                                          get_response_cs_f_wrapper
         use otr_common_test_reference, only: check_evaluate_dm_cs_funptr, n_ao
         use otr_common_unit_tests, only: mock_requests
         use test_reference, only: arm_host_context_c, host_context_reached, host_context
@@ -1551,6 +1572,21 @@ contains
             test_evaluate_dm_cs_f_wrapper = .false.
         end if
 
+        ! a C function that succeeds without returning the requested response function
+        ! has to have neither a response function returned, also when the pointer was
+        ! associated before the call, nor one kept
+        callbacks%evaluate_dm => mock_evaluate_dm_no_response
+        get_response_cs_funptr => get_response_cs_f_wrapper
+        call evaluate_dm_cs_f_wrapper(dm, energy, &
+                                      get_response_cs_funptr=get_response_cs_funptr, &
+                                      error=error, context=context)
+        if (error /= 0 .or. associated(get_response_cs_funptr) .or. &
+            associated(callbacks%get_response)) then
+            write(stderr, *) "test_evaluate_dm_cs_f_wrapper failed: Response "// &
+                "function returned or kept although the C function returned none."
+            test_evaluate_dm_cs_f_wrapper = .false.
+        end if
+
     end function test_evaluate_dm_cs_f_wrapper
 
     logical(c_bool) function test_evaluate_dm_os_f_wrapper() bind(C)
@@ -1562,7 +1598,8 @@ contains
         !
         use otr_common, only: evaluate_dm_os_type, get_response_os_type
         use otr_common_c_interface, only: orbital_c_callbacks_type, &
-                                          evaluate_dm_os_f_wrapper
+                                          evaluate_dm_os_f_wrapper, &
+                                          get_response_os_f_wrapper
         use otr_common_test_reference, only: check_evaluate_dm_os_funptr, n_ao, &
                                              n_particle
         use otr_common_unit_tests, only: mock_requests
@@ -1622,6 +1659,21 @@ contains
             associated(callbacks%get_response)) then
             write(stderr, *) "test_evaluate_dm_os_f_wrapper failed: Response "// &
                 "function returned or kept after an error."
+            test_evaluate_dm_os_f_wrapper = .false.
+        end if
+
+        ! a C function that succeeds without returning the requested response function
+        ! has to have neither a response function returned, also when the pointer was
+        ! associated before the call, nor one kept
+        callbacks%evaluate_dm => mock_evaluate_dm_no_response
+        get_response_os_funptr => get_response_os_f_wrapper
+        call evaluate_dm_os_f_wrapper(dm, energy, &
+                                      get_response_funptr=get_response_os_funptr, &
+                                      error=error, context=context)
+        if (error /= 0 .or. associated(get_response_os_funptr) .or. &
+            associated(callbacks%get_response)) then
+            write(stderr, *) "test_evaluate_dm_os_f_wrapper failed: Response "// &
+                "function returned or kept although the C function returned none."
             test_evaluate_dm_os_f_wrapper = .false.
         end if
 

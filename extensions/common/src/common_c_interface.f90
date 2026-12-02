@@ -728,7 +728,8 @@ contains
             call evaluate_dm_os_f_wrapper(dm_3d, energy, fock_3d, get_response_funptr, &
                                           error, context)
             get_response_cs_funptr => null()
-            if (error == 0) get_response_cs_funptr => get_response_cs_f_wrapper
+            if (associated(get_response_funptr)) &
+                get_response_cs_funptr => get_response_cs_f_wrapper
         else
             call evaluate_dm_os_f_wrapper(dm_3d, energy, fock_3d, error=error, &
                                           context=context)
@@ -758,17 +759,15 @@ contains
         ! the bundle holds the C function
         energy = 0.0_rp
         error = 1
+        get_response_c_funptr = c_null_funptr
         if (present(get_response_funptr)) get_response_funptr => null()
         if (.not. associated(context)) return
         select type (callbacks => context)
         type is (orbital_c_callbacks_type)
-            ! call density matrix evaluating C function and keep the response C
-            ! function it returns in the bundle
+            ! call density matrix evaluating C function
             if (present(get_response_funptr)) then
                 error_c = callbacks%evaluate_dm( &
                     dm, energy, fock, get_response_c_funptr, callbacks%host_context)
-                if (error_c == 0) call c_f_procpointer(cptr=get_response_c_funptr, &
-                                                       fptr=callbacks%get_response)
             else
                 error_c = callbacks%evaluate_dm(dm, energy, fock, &
                                                 context_c=callbacks%host_context)
@@ -776,12 +775,17 @@ contains
 
             ! convert error code to Fortran kind
             error = int(error_c, kind=ip)
-        end select
 
-        ! associate the Fortran procedure pointer with the wrapper of the response
-        ! function
-        if (present(get_response_funptr) .and. error == 0) &
-            get_response_funptr => get_response_os_f_wrapper
+            ! keep the response C function in the bundle and associate the Fortran
+            ! procedure pointer with its wrapper if the C function succeeded and
+            ! provided one, otherwise leave it disassociated so that the caller reports
+            ! the missing one
+            if (error == 0 .and. c_associated(get_response_c_funptr)) then
+                call c_f_procpointer(cptr=get_response_c_funptr, &
+                                     fptr=callbacks%get_response)
+                get_response_funptr => get_response_os_f_wrapper
+            end if
+        end select
 
     end subroutine evaluate_dm_os_f_wrapper
 

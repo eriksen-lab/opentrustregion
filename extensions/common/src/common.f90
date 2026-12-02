@@ -669,9 +669,10 @@ contains
         ! an orbital basis with the host context of its settings and tags its error
         ! with the origin of the function, counts an energy that is not a number as
         ! infinite and returns an error of its own with the origin of the object if the
-        ! function returns a Fock matrix that is not finite at a finite energy, while
-        ! an infinite energy, which rejects the point, leaves the Fock matrix
-        ! unchecked, since the caller does not use it then
+        ! function returns no response function although one was requested or a Fock
+        ! matrix that is not finite at a finite energy, while an infinite energy, which
+        ! rejects the point, leaves the Fock matrix unchecked, since the caller does
+        ! not use it then
         !
         use opentrustregion_core, only: verbosity_error
         use, intrinsic :: ieee_arithmetic, only: ieee_is_finite, ieee_is_nan, &
@@ -687,10 +688,26 @@ contains
         procedure(get_response_cs_type), intent(out), optional, pointer :: &
             get_response_funptr
 
-        ! call the density matrix evaluating function
+        ! call the density matrix evaluating function with a disassociated response
+        ! function, so that a function which does not provide a requested one is caught
+        if (present(get_response_funptr)) get_response_funptr => null()
         call evaluate_dm(dm, energy, fock, get_response_funptr, error, settings%context)
         call add_error_origin(error, error_evaluate_dm, settings)
         if (error /= 0) return
+
+        ! a function which succeeds without providing a requested response function,
+        ! which the object needs for the Hessian linear transformation, violates the
+        ! interface
+        if (present(get_response_funptr)) then
+            if (.not. associated(get_response_funptr)) then
+                call settings%log("Density matrix evaluating function did not "// &
+                                  "provide a response function.", verbosity_error, &
+                                  .true.)
+                error = 1
+                call add_error_origin(error, error_origin, settings)
+                return
+            end if
+        end if
 
         ! check the result
         if (ieee_is_nan(energy)) energy = ieee_value(energy, ieee_positive_inf)
@@ -711,9 +728,9 @@ contains
         ! orbital basis with the host context of its settings and tags its error with
         ! the origin of the function, counts an energy that is not a number as infinite
         ! and returns an error of its own with the origin of the object if the function
-        ! returns a Fock matrix that is not finite at a finite energy, while an
-        ! infinite energy, which rejects the point, leaves the Fock matrix unchecked,
-        ! since the caller does not use it then
+        ! returns no response function although one was requested or a Fock matrix that
+        ! is not finite at a finite energy, while an infinite energy, which rejects the
+        ! point, leaves the Fock matrix unchecked, since the caller does not use it then
         !
         use opentrustregion_core, only: verbosity_error
         use, intrinsic :: ieee_arithmetic, only: ieee_is_finite, ieee_is_nan, &
@@ -729,10 +746,26 @@ contains
         procedure(get_response_os_type), intent(out), optional, pointer :: &
             get_response_funptr
 
-        ! call the density matrix evaluating function
+        ! call the density matrix evaluating function with a disassociated response
+        ! function, so that a function which does not provide a requested one is caught
+        if (present(get_response_funptr)) get_response_funptr => null()
         call evaluate_dm(dm, energy, fock, get_response_funptr, error, settings%context)
         call add_error_origin(error, error_evaluate_dm, settings)
         if (error /= 0) return
+
+        ! a function which succeeds without providing a requested response function,
+        ! which the object needs for the Hessian linear transformation, violates the
+        ! interface
+        if (present(get_response_funptr)) then
+            if (.not. associated(get_response_funptr)) then
+                call settings%log("Density matrix evaluating function did not "// &
+                                  "provide a response function.", verbosity_error, &
+                                  .true.)
+                error = 1
+                call add_error_origin(error, error_origin, settings)
+                return
+            end if
+        end if
 
         ! check the result
         if (ieee_is_nan(energy)) energy = ieee_value(energy, ieee_positive_inf)
