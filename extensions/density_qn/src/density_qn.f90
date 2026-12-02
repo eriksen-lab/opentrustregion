@@ -1129,7 +1129,8 @@ contains
                 raw = channel_split_columns(v_packed, packed_rows)
                 deallocate(v_packed)
                 call self%store_low_rank_dirs(linear_potential_dirs_block, raw, &
-                                              map_comb, chol_comb, size(map_comb))
+                                              map_comb, chol_comb, &
+                                              size(map_comb, kind=ip))
                 deallocate(raw)
             end if
 
@@ -1396,7 +1397,7 @@ contains
         ! discards the directions rotated into the previous eigenbasis (none for the
         ! diagonal approximation)
         if (self%orbitals%hess_eigen_stale) then
-            if(allocated(self%rotated_expansion_dirs)) &
+            if (allocated(self%rotated_expansion_dirs)) &
                 deallocate(self%rotated_expansion_dirs)
             if (allocated(self%rotated_projection_dirs)) &
                 deallocate(self%rotated_projection_dirs)

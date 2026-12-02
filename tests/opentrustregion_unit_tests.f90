@@ -9416,7 +9416,7 @@ contains
         real(rp) :: func, ratio, solution_norm, metric_norm, double_well_grad(2), &
                     double_well_h_diag(2), double_well_solution(2)
         real(rp), dimension(n_param) :: grad, h_diag, solution
-        integer(ip) :: i, i_case, error
+        integer(ip) :: i, i_case, error, fault_kind
         logical :: unresolved_step
         procedure(obj_func_type), pointer :: obj_func_funptr
         procedure(hess_x_type), pointer :: hess_x_funptr
@@ -9425,6 +9425,7 @@ contains
         type(hartmann6d_context_type), target :: context
         type(hartmann6d_fault_context_type), target :: fault_context
         type(quadratic_context_type), target :: quadratic_context
+        type(refresh_context_type), target :: refresh_context
         type(double_well_state_context_type), target :: state_context
 
         ! assume tests pass
@@ -9916,6 +9917,68 @@ contains
                 "back step with its origin."
             test_truncated_conjugate_gradient = .false.
         end if
+
+        ! run truncated conjugate gradient on the refresh model, whose step along the
+        ! spurious negative curvature of the uncorrected model is rejected, with the
+        ! Hessian refresh requested, and check that the subproblem is solved again with
+        ! the corrected model, whose interior Newton step is accepted right after the
+        ! rejected step, and that the micro iterations of both solutions are counted
+        call setup_settings(settings, refresh_context)
+        settings%grad_noise = .false.
+        settings%refresh_hess = .true.
+        call setup_refresh_context(refresh_context, func, h_diag)
+        obj_func_funptr => refresh_obj_func
+        hess_x_funptr => refresh_hess_x
+        state%trust_radius = 0.4_rp
+        call truncated_conjugate_gradient(func, refresh_context%grad, h_diag, n_param, &
+                                          obj_func_funptr, hess_x_funptr, settings, &
+                                          state, solution, solution_norm, &
+                                          unresolved_step, error)
+        if (error /= 0) then
+            write(stderr, *) "test_truncated_conjugate_gradient failed: Produced "// &
+                "error after rejected step with Hessian refresh."
+            test_truncated_conjugate_gradient = .false.
+        end if
+        if (refresh_context%n_obj_func_calls /= 2) then
+            write(stderr, *) "test_truncated_conjugate_gradient failed: Step of "// &
+                "the subproblem solved again not accepted right after the rejected "// &
+                "step with Hessian refresh."
+            test_truncated_conjugate_gradient = .false.
+        end if
+        if (state%micro_iteration < refresh_context%n_obj_func_calls) then
+            write(stderr, *) "test_truncated_conjugate_gradient failed: Micro "// &
+                "iterations of the rejected step not counted with Hessian refresh."
+            test_truncated_conjugate_gradient = .false.
+        end if
+        if (.not. is_at_most( &
+            norm2(refresh_context%grad + matmul(refresh_context%hess, solution)), &
+            1e-3_rp * norm2(refresh_context%grad))) then
+            write(stderr, *) "test_truncated_conjugate_gradient failed: Solution "// &
+                "does not describe Newton step of corrected Hessian model after "// &
+                "rejected step with Hessian refresh."
+            test_truncated_conjugate_gradient = .false.
+        end if
+
+        ! let the Hessian linear transformation of the refresh model fail when it
+        ! corrects the model, by returning an error and a value that is not a number in
+        ! turn, and check that the error of the subproblem solved again after the
+        ! rejected step is reported with its origin and the value that is not a number
+        ! as an error
+        do fault_kind = error_fault, nan_fault
+            call setup_refresh_context(refresh_context, func, h_diag)
+            refresh_context%correction_fault = fault_kind
+            state%trust_radius = 0.4_rp
+            call truncated_conjugate_gradient(func, refresh_context%grad, h_diag, &
+                                              n_param, obj_func_funptr, hess_x_funptr, &
+                                              settings, state, solution, &
+                                              solution_norm, unresolved_step, error)
+            if (error /= merge(error_hess_x + 1, 1_ip, fault_kind == error_fault)) then
+                write(stderr, *) "test_truncated_conjugate_gradient failed: "// &
+                    "Hessian linear transformation of the subproblem solved again "// &
+                    "returning "//trim(fault_kind_names(fault_kind))//" not reported."
+                test_truncated_conjugate_gradient = .false.
+            end if
+        end do
 
         ! solve the subproblem of the double well function with a state holding the
         ! values of an earlier subproblem and a Hessian linear transformation which

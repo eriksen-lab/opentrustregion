@@ -510,7 +510,7 @@ The library uses structured integer return codes to indicate whether a function 
 | `15`               | `conv_check`, of the solver and of the stability check                     |
 | `16`               | `project`                                                                  |
 | `17`               | `get_extra_trial_vectors`, of the solver and of the stability check        |
-| `19`               | `approx_hess_x`                                                            |
+| `18`               | `approx_hess_x`                                                            |
 | `51`               | MO extension                                                               |
 | `52`               | OAO extension                                                              |
 | `53`               | Density QN extension                                                       |

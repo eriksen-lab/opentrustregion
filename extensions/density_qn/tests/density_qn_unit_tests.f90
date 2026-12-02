@@ -569,7 +569,7 @@ contains
             potentials = reshape([ref_triangle_to_symm(density_qn%v_coulomb, n), &
                                   ref_triangle_to_symm(density_qn%v_exchange, n), &
                                   ref_triangle_to_symm(density_qn%v_nonlinear, n)], &
-                                 [n, n, size(density_qn%v_nonlinear, 2), 3])
+                                 [n, n, size(density_qn%v_nonlinear, 2, kind=ip), 3_ip])
         else
             associate (point => density_qn%history(k))
                 allocate(potentials(n, n, size(point%v_coulomb, 2), 3))
