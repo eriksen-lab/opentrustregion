@@ -150,9 +150,6 @@ contains
         character(len=*), parameter :: missing_input_names(2) = &
             [character(len=38) :: "a record of the state", &
              "a density matrix evaluating function"]
-        character(len=*), parameter :: unwired_cases(2) = &
-            [character(len=42) :: "no factory wired", &
-             "with the preconditioner but no context"]
 
         ! assume tests pass
         test_density_qn_factory_c_wrapper = .true.
@@ -187,7 +184,8 @@ contains
             ! arm the host context of the density QN settings, which the logging and
             ! density matrix evaluating functions receive
             call arm_host_context_c(settings_c%context)
-            call setup_orbitals_settings_c()
+            call setup_unwired_solver_settings_c(solver_settings_c)
+            solver_settings_c%context = c_loc(orbitals_holder%solver_level)
 
             ! call density QN factory C wrapper
             test_passed = .false.
@@ -258,7 +256,8 @@ contains
             ! call the factory with a mock factory which produces an error, which has
             ! to be returned without functions, an extension or writing back the solver
             ! settings
-            call setup_orbitals_settings_c()
+            call setup_unwired_solver_settings_c(solver_settings_c)
+            solver_settings_c%context = c_loc(orbitals_holder%solver_level)
             update_orbs_c_funptr = c_funloc(mock_update_orbs)
             obj_func_c_funptr = c_funloc(mock_obj_func)
             extension_c = c_loc(state_c)
@@ -282,7 +281,8 @@ contains
         ! which the density matrix evaluating function is found, which the mock checks,
         ! and the bundle keeps no logging function or host context
         do i_case = 1, size(default_cases)
-            call setup_orbitals_settings_c()
+            call setup_unwired_solver_settings_c(solver_settings_c)
+            solver_settings_c%context = c_loc(orbitals_holder%solver_level)
             mock_density_qn_factory_defaults = .true.
             test_passed = .false.
             if (i_case == 1) then
@@ -321,31 +321,21 @@ contains
             end if
         end do
 
-        ! call the factory for C solver settings no factory wired, whose context, which
-        ! here is the address of a level of a holder, belongs to the host and must not
-        ! be read, and for C solver settings with the wrapper of the preconditioner but
-        ! without a context, for both of which the factory has to be handed no level
-        do i_case = 1, size(unwired_cases)
-            call setup_orbitals_settings_c()
-            if (i_case == 1) then
-                solver_settings_c%precond = c_null_funptr
-            else
-                solver_settings_c%context = c_null_ptr
-            end if
-            error_c = density_qn_factory_c_wrapper( &
-                evaluate_dm_c_funptr, update_orbs_c_funptr, obj_func_c_funptr, &
-                extension_c, solver_settings_c, c_loc(state_c), settings_c)
-            if (associated(received_density_qn_level)) then
-                write(stderr, *) "test_density_qn_factory_c_wrapper failed: Level "// &
-                    "handed to the factory for C solver settings "// &
-                    trim(unwired_cases(i_case))//"."
-                test_density_qn_factory_c_wrapper = .false.
-            end if
-            if (c_associated(extension_c)) then
-                call c_f_pointer(extension_c, holder)
-                deallocate(holder)
-            end if
-        end do
+        ! call the factory for C solver settings without a context, which no factory
+        ! wired, for which the factory has to be handed no level
+        call setup_unwired_solver_settings_c(solver_settings_c)
+        error_c = density_qn_factory_c_wrapper( &
+            evaluate_dm_c_funptr, update_orbs_c_funptr, obj_func_c_funptr, &
+            extension_c, solver_settings_c, c_loc(state_c), settings_c)
+        if (associated(received_density_qn_level)) then
+            write(stderr, *) "test_density_qn_factory_c_wrapper failed: Level "// &
+                "handed to the factory for C solver settings without a context."
+            test_density_qn_factory_c_wrapper = .false.
+        end if
+        if (c_associated(extension_c)) then
+            call c_f_pointer(extension_c, holder)
+            deallocate(holder)
+        end if
 
         ! call the factory without a record of the state and without the density matrix
         ! evaluating function in turn, with only error messages passed to the logging
@@ -355,10 +345,11 @@ contains
         settings_c%verbose = int(verbosity_error, kind=c_ip)
         do i_case = 1, size(missing_input_names)
             call arm_host_context_c(settings_c%context)
-            call setup_orbitals_settings_c()
+            call setup_unwired_solver_settings_c(solver_settings_c)
             update_orbs_c_funptr = c_funloc(mock_update_orbs)
             obj_func_c_funptr = c_funloc(mock_obj_func)
             extension_c = c_loc(state_c)
+            solver_settings_c%context = c_loc(orbitals_holder%solver_level)
             test_passed = .false.
             error_c = density_qn_factory_c_wrapper( &
                 merge(c_null_funptr, evaluate_dm_c_funptr, i_case == 2), &
@@ -384,23 +375,6 @@ contains
 
         ! restore the procedure pointer so later tests do not inherit the mock
         density_qn_factory_common => standard_density_qn_factory_common
-
-    contains
-
-        subroutine setup_orbitals_settings_c()
-            !
-            ! this subroutine sets up C solver settings as the MO or OAO factory wired
-            ! them, with the wrapper of the preconditioner, which every factory wires,
-            ! and the address of the level of the solver of the holder of the orbital
-            ! basis object as context
-            !
-            use otr_common_c_interface, only: precond_c_wrapper
-
-            call setup_unwired_solver_settings_c(solver_settings_c)
-            solver_settings_c%precond = c_funloc(precond_c_wrapper)
-            solver_settings_c%context = c_loc(orbitals_holder%solver_level)
-
-        end subroutine setup_orbitals_settings_c
 
     end function test_density_qn_factory_c_wrapper
 

@@ -181,7 +181,7 @@ contains
         end if
 
         ! perform sanity check
-        call oao_sanity_check(local_settings, shape(dm_ao, kind=ip), &
+        call oao_sanity_check(local_settings, solver_settings, shape(dm_ao, kind=ip), &
                               shape(ao_overlap, kind=ip), n_particle, n_ao, error)
         call add_error_origin(error, error_oao, local_settings)
         if (error /= 0) return
@@ -237,14 +237,17 @@ contains
 
     end subroutine oao_factory_common
 
-    subroutine oao_sanity_check(settings, dm_ao_shape, ao_overlap_shape, n_particle, &
-                                n_ao, error)
+    subroutine oao_sanity_check(settings, solver_settings, dm_ao_shape, &
+                                ao_overlap_shape, n_particle, n_ao, error)
         !
-        ! this subroutine performs a sanity check for OAO input parameters
+        ! this subroutine performs a sanity check for OAO input parameters and the
+        ! solver settings
         !
-        use opentrustregion_core, only: verbosity_error
+        use opentrustregion_core, only: verbosity_error, solver_settings_type
+        use otr_common, only: check_subsystem_solver
 
         type(oao_settings_type), intent(inout) :: settings
+        class(solver_settings_type), intent(in) :: solver_settings
         integer(ip), intent(in) :: dm_ao_shape(3), ao_overlap_shape(2), n_particle, n_ao
         integer(ip), intent(out) :: error
 
@@ -283,6 +286,11 @@ contains
         ! convert the option of the eigendecomposition of the static part of the
         ! Hessian to lowercase and check it
         call check_static_hess_eigen(settings, error)
+        if (error /= 0) return
+
+        ! check that the solver settings do not select a subsystem solver which the
+        ! extensions do not support yet
+        call check_subsystem_solver(solver_settings, settings, error)
 
     end subroutine oao_sanity_check
 

@@ -537,6 +537,8 @@ OpenTrustRegion (OTR) supports additional optional modules: **molecular orbitals
 
 The Python callback functions of the extensions follow the conventions of those of the solver: they receive NumPy arrays, which are only valid during the call, write array outputs in place, return any other outputs and signal errors by raising an exception instead of returning an error code.
 
+The extensions do not yet support the `"tcg"` subsystem solver, and the factories refuse solver settings that select it.
+
 A host can wrap the functions a factory returns and the routines it wires into the solver settings, for example to count their calls. A Fortran or C wrapper passes the context it receives on to the wrapped function unchanged.
 
 ### Molecular Orbitals (MO)
@@ -737,7 +739,7 @@ The routine `oao_factory` constructs and returns OAO versions of the orbital upd
 #### Required Arguments
 
 - **`dm_ao`** (real array): Represents the starting AO density matrix and is updated throughout the calculation with dimension (`n_ao`, `n_ao`) for closed-shell and (`n_ao`, `n_ao`, `n_particle`) for open-shell calculations, which is (2, `n_ao`, `n_ao`) in Python, where it has to be a writeable, C-contiguous `float64` array, since it is updated in place.
-- **`ao_overlap`** (real array): Represents the AO overlap matrix with dimension (`n_ao`, `n_ao`).
+- **`ao_overlap`** (real array): Represents the AO overlap matrix with dimension (`n_ao`, `n_ao`), which has to be positive definite.
 - **`n_particle`** (integer): Specifies the number of distinct particles (1 for closed-shell, 2 for open-shell).
 - **`n_ao`** (integer): Specifies the number of AOs.
 - **`evaluate_dm`** (subroutine):  

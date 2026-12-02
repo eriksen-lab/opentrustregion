@@ -619,14 +619,15 @@ contains
         use otr_common_test_reference, only: n_ao, n_occ, &
                                              n_particle_ref => n_particle, &
                                              operator(==), same_logger_and_context
-        use opentrustregion_unit_tests, only: setup_settings, test_context_type
+        use opentrustregion_unit_tests, only: setup_settings, setup_error_logging, &
+                                              test_context_type
         use otr_common_unit_tests, only: generate_random_density_matrix, &
                                          mock_evaluate_dm_cs, mock_evaluate_dm_os, &
                                          wired_level
 
         real(rp), target :: dm_ao(n_ao, n_ao, n_particle_ref)
         real(rp) :: ao_overlap(n_ao, n_ao), overlap_diag(n_ao), s_sqrt(n_ao, n_ao), &
-                    s_inv_sqrt(n_ao, n_ao)
+                    s_inv_sqrt(n_ao, n_ao), overlap(n_ao, n_ao)
         procedure(evaluate_dm_cs_type), pointer :: evaluate_dm_cs_funptr
         procedure(evaluate_dm_os_type), pointer :: evaluate_dm_os_funptr
         procedure(update_orbs_type), pointer :: update_orbs_oao_funptr
@@ -642,6 +643,9 @@ contains
         character(len=45), parameter :: case_names(4) = &
             [character(len=45) :: "for the closed-shell case", "for the open-shell "// &
              "case", "without settings", "without a density matrix evaluating function"]
+        character(len=51), parameter :: invalid_case_names(2) = &
+            [character(len=51) :: "an invalid number of particle channels", &
+             "an AO overlap matrix which is not positive definite"]
 
         ! assume tests pass
         test_oao_factory_common = .true.
@@ -847,36 +851,49 @@ contains
         end do
 
         ! create an object for an invalid number of particle channels, which the sanity
-        ! check rejects, which has to return its error, return no functions in place of
-        ! those returned before and leave the solver settings untouched
-        allocate(solver_settings)
+        ! check rejects, and for an AO overlap matrix which is not positive definite,
+        ! whose square root does not exist, which has to return an error with an error
+        ! message, return no functions in place of those returned before and leave the
+        ! solver settings untouched
+        do i_case = 1, size(invalid_case_names)
+            allocate(solver_settings)
+            call setup_settings(settings, context)
+            call setup_error_logging(settings, context)
+            overlap = ao_overlap
+            if (i_case == 2) overlap(1, 1) = -overlap(1, 1)
+            evaluate_dm_cs_funptr => mock_evaluate_dm_cs
+            evaluate_dm_os_funptr => null()
+            update_orbs_oao_funptr => update_orbs_callback
+            obj_func_oao_funptr => obj_func_callback
+            call oao_factory_common( &
+                dm_ao(:, :, :1), overlap, merge(3_ip, 1_ip, i_case == 1), n_ao, &
+                evaluate_dm_cs_funptr, evaluate_dm_os_funptr, update_orbs_oao_funptr, &
+                obj_func_oao_funptr, solver_settings, state, error, settings)
+            if (error /= error_oao + 1) then
+                write(stderr, *) "test_oao_factory_common failed: Error not "// &
+                    "returned for "//trim(invalid_case_names(i_case))//"."
+                test_oao_factory_common = .false.
+            end if
+            if (len_trim(context%log_message) == 0) then
+                write(stderr, *) "test_oao_factory_common failed: No error message "// &
+                    "printed for "//trim(invalid_case_names(i_case))//"."
+                test_oao_factory_common = .false.
+            end if
+            if (associated(update_orbs_oao_funptr) .or. &
+                associated(obj_func_oao_funptr)) then
+                write(stderr, *) "test_oao_factory_common failed: Functions "// &
+                    "returned for "//trim(invalid_case_names(i_case))//"."
+                test_oao_factory_common = .false.
+            end if
+            if (associated(solver_settings%context) .or. &
+                allocated(solver_settings%extensions)) then
+                write(stderr, *) "test_oao_factory_common failed: Solver settings "// &
+                    "changed for "//trim(invalid_case_names(i_case))//"."
+                test_oao_factory_common = .false.
+            end if
+            deallocate(solver_settings)
+        end do
         call setup_settings(settings, context)
-        evaluate_dm_cs_funptr => mock_evaluate_dm_cs
-        evaluate_dm_os_funptr => null()
-        update_orbs_oao_funptr => update_orbs_callback
-        obj_func_oao_funptr => obj_func_callback
-        call oao_factory_common(dm_ao, ao_overlap, 3_ip, n_ao, evaluate_dm_cs_funptr, &
-                                evaluate_dm_os_funptr, update_orbs_oao_funptr, &
-                                obj_func_oao_funptr, solver_settings, state, error, &
-                                settings)
-        if (error /= error_oao + 1) then
-            write(stderr, *) "test_oao_factory_common failed: Error not returned "// &
-                "for an invalid number of particle channels."
-            test_oao_factory_common = .false.
-        end if
-        if (associated(update_orbs_oao_funptr) .or. associated(obj_func_oao_funptr)) &
-            then
-            write(stderr, *) "test_oao_factory_common failed: Functions returned "// &
-                "for an invalid number of particle channels."
-            test_oao_factory_common = .false.
-        end if
-        if (associated(solver_settings%context) .or. &
-            allocated(solver_settings%extensions)) then
-            write(stderr, *) "test_oao_factory_common failed: Solver settings "// &
-                "changed for an invalid number of particle channels."
-            test_oao_factory_common = .false.
-        end if
-        deallocate(solver_settings)
 
         ! create objects for two separate solver settings, which have to be distinct
         ! objects reading their own record of the state, so that calculations with
@@ -920,8 +937,10 @@ contains
     logical(c_bool) function test_oao_sanity_check() bind(C)
         !
         ! this function tests the subroutine which performs a sanity check for the
-        ! dimensions of orbitals parameterized in the OAO basis and for its settings
+        ! dimensions of orbitals parameterized in the OAO basis, for its settings and
+        ! for the solver settings
         !
+        use opentrustregion_core, only: solver_settings_type
         use otr_oao, only: oao_settings_type, oao_sanity_check
         use opentrustregion_unit_tests, only: test_context_type, setup_error_logging
 
@@ -959,7 +978,12 @@ contains
         type(oao_sanity_case_type) :: c
         type(test_context_type), target :: context
         type(oao_settings_type) :: settings
+        type(solver_settings_type) :: solver_settings
         integer(ip) :: i_case, error
+        character(len=*), parameter :: rejected_names(2) = &
+            [character(len=56) :: "an unknown static Hessian part "// &
+             "eigendecomposition option", &
+             "the truncated conjugate gradient subsystem solver"]
 
         ! assume tests pass
         test_oao_sanity_check = .true.
@@ -969,8 +993,8 @@ contains
         do i_case = 1, size(cases)
             c = cases(i_case)
             call setup_error_logging(settings, context)
-            call oao_sanity_check(settings, c%dm_ao_shape, c%ao_overlap_shape, &
-                                  c%n_particle, c%n_ao, error)
+            call oao_sanity_check(settings, solver_settings, c%dm_ao_shape, &
+                                  c%ao_overlap_shape, c%n_particle, c%n_ao, error)
             if (c%valid) then
                 if (error /= 0 .or. context%log_message /= "") then
                     write(stderr, *) "test_oao_sanity_check failed: Valid input "// &
@@ -992,22 +1016,30 @@ contains
         end do
 
         ! call routine for valid dimensions with an unknown option of the
-        ! eigendecomposition of the static part of the Hessian and determine if it is
-        ! rejected with an error message
-        call setup_error_logging(settings, context)
-        settings%static_hess_eigen = "unknown"
-        call oao_sanity_check(settings, [3_ip, 3_ip, 1_ip], [3_ip, 3_ip], 1_ip, 3_ip, &
-                              error)
-        if (error /= 1) then
-            write(stderr, *) "test_oao_sanity_check failed: No error returned for "// &
-                "an unknown static Hessian part eigendecomposition option."
-            test_oao_sanity_check = .false.
-        end if
-        if (context%log_message == "") then
-            write(stderr, *) "test_oao_sanity_check failed: No error message "// &
-                "printed for an unknown static Hessian part eigendecomposition option."
-            test_oao_sanity_check = .false.
-        end if
+        ! eigendecomposition of the static part of the Hessian and with solver
+        ! settings selecting the truncated conjugate gradient subsystem solver and
+        ! determine if they are rejected with an error message
+        do i_case = 1, size(rejected_names)
+            call setup_error_logging(settings, context)
+            if (i_case == 1) then
+                settings%static_hess_eigen = "unknown"
+            else
+                settings%static_hess_eigen = "exact"
+                solver_settings%subsystem_solver = "tcg"
+            end if
+            call oao_sanity_check(settings, solver_settings, [3_ip, 3_ip, 1_ip], &
+                                  [3_ip, 3_ip], 1_ip, 3_ip, error)
+            if (error /= 1) then
+                write(stderr, *) "test_oao_sanity_check failed: No error returned "// &
+                    "for "//trim(rejected_names(i_case))//"."
+                test_oao_sanity_check = .false.
+            end if
+            if (context%log_message == "") then
+                write(stderr, *) "test_oao_sanity_check failed: No error message "// &
+                    "printed for "//trim(rejected_names(i_case))//"."
+                test_oao_sanity_check = .false.
+            end if
+        end do
 
     end function test_oao_sanity_check
 

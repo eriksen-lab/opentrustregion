@@ -897,6 +897,33 @@ contains
 
     end subroutine check_static_hess_eigen
 
+    subroutine check_subsystem_solver(solver_settings, settings, error)
+        !
+        ! this subroutine returns an error with a message if the solver settings a
+        ! factory wires select the truncated conjugate gradient subsystem solver, which
+        ! uses the preconditioner as the metric of its trust region, so that it has to
+        ! be positive definite, which the preconditioners the factories wire are not
+        ! for an indefinite static part of the Hessian or approximate Hessian
+        !
+        use opentrustregion_core, only: verbosity_error, string_to_lowercase
+
+        class(solver_settings_type), intent(in) :: solver_settings
+        class(orbital_settings_type), intent(in) :: settings
+        integer(ip), intent(out) :: error
+
+        ! initialize error flag
+        error = 0
+
+        ! check for the truncated conjugate gradient subsystem solver in any case
+        if (string_to_lowercase(solver_settings%subsystem_solver) == "tcg") then
+            call settings%log("The extensions do not yet support the truncated "// &
+                              "conjugate gradient subsystem solver (""tcg"").", &
+                              verbosity_error, .true.)
+            error = 1
+        end if
+
+    end subroutine check_subsystem_solver
+
     subroutine refresh_response_orbital_basis(self, error)
         !
         ! this subroutine rebuilds the response callbacks at the currently stored
@@ -1004,7 +1031,8 @@ contains
         ! this subroutine calculates the square root and inverse square root of a
         ! symmetric positive definite matrix from its eigendecomposition, with
         ! LAPACK's divide-and-conquer solver, whose eigenvector computation, unlike
-        ! that of the QR algorithm, is built on threaded level 3 BLAS
+        ! that of the QR algorithm, is built on threaded level 3 BLAS, and returns an
+        ! error for a matrix which is not positive definite
         !
         use opentrustregion_core, only: verbosity_error
 
@@ -1050,6 +1078,14 @@ contains
             write(msg, '(A, I0)') "Eigendecomposition failed: Error in DSYEVD, "// &
                 "info = ", info
             call settings%log(msg, verbosity_error, .true.)
+            error = 1
+            return
+        end if
+
+        ! the square roots exist only for a positive definite matrix
+        if (.not. all(eigvals > 0.0_rp)) then
+            call settings%log("Square root of a matrix which is not positive "// &
+                              "definite requested.", verbosity_error, .true.)
             error = 1
             return
         end if
@@ -1144,6 +1180,7 @@ contains
         integer(ip) :: n, i, power
         real(rp) :: scale, fac, A_norm
         real(rp), allocatable :: An(:, :), tmp(:, :)
+        real(rp), external :: dnrm2
         external :: dgemm
 
         ! initialize error flag
@@ -1156,7 +1193,7 @@ contains
         allocate(An(n, n), tmp(n, n), expA(n, n))
 
         ! compute Frobenius norm of A, which has to be finite
-        A_norm = sqrt(sum(A**2))
+        A_norm = dnrm2(size(A, kind=ip), A, 1_ip)
         if (.not. ieee_is_finite(A_norm)) then
             call settings%log("Matrix exponential of a matrix whose norm is not "// &
                               "finite requested.", verbosity_error, .true.)
@@ -1194,7 +1231,7 @@ contains
             expA = expA + fac * An
 
             ! convergence check for last expansion order
-            A_norm = fac * sqrt(sum(An**2))
+            A_norm = fac * dnrm2(size(An, kind=ip), An, 1_ip)
 
             ! next expansion order
             i = i + 1

@@ -2477,6 +2477,52 @@ contains
 
     end function test_check_static_hess_eigen
 
+    logical(c_bool) function test_check_subsystem_solver() bind(C)
+        !
+        ! this function tests the subroutine which returns an error with a message if
+        ! the solver settings a factory wires select the truncated conjugate gradient
+        ! subsystem solver
+        !
+        use opentrustregion_core, only: solver_settings_type
+        use otr_common, only: orbital_settings_type, check_subsystem_solver
+        use opentrustregion_unit_tests, only: test_context_type, setup_error_logging
+
+        type(solver_settings_type) :: solver_settings
+        type(orbital_settings_type) :: settings
+        type(test_context_type), target :: log_context
+        integer(ip) :: error
+
+        ! assume tests pass
+        test_check_subsystem_solver = .true.
+
+        ! check another subsystem solver, which has to be accepted without an error
+        ! message
+        call setup_error_logging(settings, log_context)
+        solver_settings%subsystem_solver = "davidson_ls"
+        call check_subsystem_solver(solver_settings, settings, error)
+        if (error /= 0 .or. log_context%log_message /= "") then
+            write(stderr, *) "test_check_subsystem_solver failed: Other subsystem "// &
+                "solver refused."
+            test_check_subsystem_solver = .false.
+        end if
+
+        ! check the truncated conjugate gradient subsystem solver in uppercase, which
+        ! has to be refused with an error and an error message
+        solver_settings%subsystem_solver = "TCG"
+        call check_subsystem_solver(solver_settings, settings, error)
+        if (error /= 1) then
+            write(stderr, *) "test_check_subsystem_solver failed: No error "// &
+                "returned for the truncated conjugate gradient subsystem solver."
+            test_check_subsystem_solver = .false.
+        end if
+        if (log_context%log_message == "") then
+            write(stderr, *) "test_check_subsystem_solver failed: No error message "// &
+                "printed for the truncated conjugate gradient subsystem solver."
+            test_check_subsystem_solver = .false.
+        end if
+
+    end function test_check_subsystem_solver
+
     logical(c_bool) function test_refresh_response_orbital_basis() bind(C)
         !
         ! this function tests the subroutine which rebuilds the response callbacks at
@@ -2683,12 +2729,13 @@ contains
     logical(c_bool) function test_compute_sqrt_and_inv_sqrt() bind(C)
         !
         ! this function tests the subroutine which calculates the square root and
-        ! inverse square root of a matrix
+        ! inverse square root of a matrix and refuses a matrix which is not positive
+        ! definite
         !
         use otr_common, only: compute_sqrt_and_inv_sqrt
         use opentrustregion_core, only: solver_settings_type
         use opentrustregion_unit_tests, only: test_context_type, setup_settings, &
-                                              identity_matrix
+                                              setup_error_logging, identity_matrix
 
         type(test_context_type), target :: context
         integer(ip), parameter :: n = 3
@@ -2738,6 +2785,23 @@ contains
             test_compute_sqrt_and_inv_sqrt = .false.
         end if
         deallocate(sqrt_a, inv_sqrt_a)
+
+        ! call routine for the matrix with a negative diagonal element, which no
+        ! positive definite matrix has, and determine if an error is returned with an
+        ! error message
+        call setup_error_logging(settings, context)
+        a(1, 1) = -a(1, 1)
+        call compute_sqrt_and_inv_sqrt(a, sqrt_a, inv_sqrt_a, settings, error)
+        if (error /= 1) then
+            write(stderr, *) "test_compute_sqrt_and_inv_sqrt failed: No error "// &
+                "returned for a matrix which is not positive definite."
+            test_compute_sqrt_and_inv_sqrt = .false.
+        end if
+        if (len_trim(context%log_message) == 0) then
+            write(stderr, *) "test_compute_sqrt_and_inv_sqrt failed: No error "// &
+                "message printed for a matrix which is not positive definite."
+            test_compute_sqrt_and_inv_sqrt = .false.
+        end if
 
     end function test_compute_sqrt_and_inv_sqrt
 
@@ -2884,7 +2948,7 @@ contains
             case (2)
                 a(1, 2) = ieee_value(1.0_rp, ieee_positive_inf)
             case (3)
-                a(1, 2) = 0.5_rp * huge(1.0_rp)
+                a(1, 2) = huge(1.0_rp)
             end select
             a(2, 1) = -a(1, 2)
             context%log_message = ""

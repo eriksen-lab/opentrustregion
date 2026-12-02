@@ -13,7 +13,7 @@ module otr_density_qn_c_interface
         density_qn_evaluate_dm_os_type, density_qn_evaluate_dm_cs_type
     use, intrinsic :: iso_c_binding, only: c_size_t, c_sizeof, c_bool, c_ptr, &
                                            c_funptr, c_f_procpointer, c_associated, &
-                                           c_char, c_null_funptr, c_null_ptr, c_funloc
+                                           c_char, c_null_funptr, c_null_ptr
 
     implicit none
 
@@ -90,7 +90,7 @@ contains
         use otr_common, only: extension_level_type, orbital_basis_type
         use otr_common_c_interface, only: &
             extension_holder_type, holder_level_type, holder_level, bundle_settings_c, &
-            setup_extension_holder, finish_extension_holder, precond_c_wrapper
+            setup_extension_holder, finish_extension_holder
 
         type(c_funptr), intent(in), value :: evaluate_dm_c_funptr
         type(c_funptr), intent(out) :: update_orbs_density_qn_c_funptr, &
@@ -131,15 +131,11 @@ contains
         if (.not. local_settings_c%initialized) call warn_uninitialized_settings( &
             settings, density_qn_settings_uninitialized_warning_msg)
 
-        ! the context of the C solver settings is the level of the holder of an
-        ! extension object only if a factory wired them, which always wires the C
-        ! wrapper of the preconditioner, so that the context of settings no factory
-        ! wired is never read, and the Fortran factory checks the object to be an
+        ! the context of the C solver settings is trusted to be the level of the holder
+        ! of an extension object, whose object the Fortran factory checks to be an
         ! orbital basis object, whose number of particles selects the wrapper of the
         ! density matrix evaluating function
-        orbitals_held => null()
-        if (c_associated(solver_settings_c%precond, c_funloc(precond_c_wrapper))) &
-            orbitals_held => holder_level(solver_settings_c%context)
+        orbitals_held => holder_level(solver_settings_c%context)
         orbitals_level => null()
         if (associated(orbitals_held)) orbitals_level => orbitals_held%level
         n_particle = 0

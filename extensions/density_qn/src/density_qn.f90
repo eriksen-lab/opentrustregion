@@ -375,7 +375,7 @@ contains
         end if
 
         ! perform sanity check, which also converts the QN method to lowercase
-        call density_qn_sanity_check(local_settings, error)
+        call density_qn_sanity_check(local_settings, solver_settings, error)
         call add_error_origin(error, error_density_qn, local_settings)
         if (error /= 0) return
 
@@ -430,13 +430,17 @@ contains
 
     end subroutine density_qn_factory_common
 
-    subroutine density_qn_sanity_check(settings, error)
+    subroutine density_qn_sanity_check(settings, solver_settings, error)
         !
-        ! this subroutine performs a sanity check for density QN input parameters
+        ! this subroutine performs a sanity check for density QN input parameters and
+        ! the solver settings
         !
-        use opentrustregion_core, only: verbosity_error, string_to_lowercase
+        use opentrustregion_core, only: verbosity_error, string_to_lowercase, &
+                                        solver_settings_type
+        use otr_common, only: check_subsystem_solver
 
         type(density_qn_settings_type), intent(inout) :: settings
+        class(solver_settings_type), intent(in) :: solver_settings
         integer(ip), intent(out) :: error
 
         ! initialize error flag
@@ -456,6 +460,10 @@ contains
             error = 1
             return
         end if
+
+        ! check that the solver settings do not select a subsystem solver which the
+        ! extensions do not support yet
+        call check_subsystem_solver(solver_settings, settings, error)
 
     end subroutine density_qn_sanity_check
 
@@ -623,9 +631,10 @@ contains
         n_ao = self%orbitals%n_ao
         n_particle = self%orbitals%n_particle
 
-        ! the point is added to the history unless it is the current point (a zero
-        ! step) or there already, which only depends on the step
-        add_to_history = allocated(self%history) .and. sum(abs(kappa)) > 0.0_rp
+        ! the point is added to the history only once the current point its step
+        ! starts from has been evaluated, unless it is the current point (a zero step)
+        ! or there already, which only depends on the step
+        add_to_history = .not. self%evaluation_stale .and. sum(abs(kappa)) > 0.0_rp
         if (add_to_history) add_to_history = self%find_trial(kappa) == 0
 
         ! get rotated density matrix in the AO and history basis, of which only the
@@ -717,9 +726,7 @@ contains
 
             ! add the current point to the history if it has been evaluated and is not
             ! there yet
-            if (.not. allocated(self%history)) then
-                allocate(self%history(0))
-            else if (.not. (self%evaluation_stale .or. self%current_in_history)) then
+            if (.not. (self%evaluation_stale .or. self%current_in_history)) then
                 call prepend(self%history, self%dm_current, self%v_coulomb, &
                              self%v_exchange, self%v_nonlinear)
                 self%current_in_history = .true.
@@ -1590,6 +1597,9 @@ contains
         density_qn%orbitals => mo
         density_qn%n_param = mo%n_param
 
+        ! start with an empty history
+        allocate(density_qn%history(0))
+
         ! associate matrices and particle channels
         if (associated(mo%mo_coeff)) density_qn%mo_coeff => mo%mo_coeff
         if (associated(mo%ao_overlap)) density_qn%ao_overlap => mo%ao_overlap
@@ -1623,6 +1633,9 @@ contains
         density_qn%orbitals => oao
         density_qn%n_param = oao%n_param
         density_qn%n_hist = oao%n_ao
+
+        ! start with an empty history
+        allocate(density_qn%history(0))
 
         ! associate matrices
         if (allocated(oao%s_inv_sqrt)) density_qn%s_inv_sqrt => oao%s_inv_sqrt
@@ -1768,8 +1781,9 @@ contains
         real(rp), intent(out), allocatable :: partition(:, :, :)
         integer(ip), intent(out) :: error
 
-        integer(ip) :: n_ao, i
+        integer(ip) :: n_ao, i, j
         character(len=300) :: msg
+        real(rp), external :: dnrm2
         external :: dgemm
 
         ! initialize error flag
@@ -1788,15 +1802,17 @@ contains
             ! an orthonormal MO keeps its full norm in the history basis only if it
             ! lies in it, which every column of the partition has to show to within
             ! the threshold
-            if (.not. all(abs(sum(partition(:, :, i)**2, dim=1) - 1.0_rp) <= &
-                          history_span_thresh)) then
-                write(msg, '(A, I0, A)') "The MOs of particle channel ", i, " do "// &
-                    "not span the same space as those the density QN object was "// &
-                    "constructed with."
-                call self%settings%log(msg, verbosity_error, .true.)
-                error = 1
-                return
-            end if
+            do j = 1, self%n_hist
+                if (.not. abs(dnrm2(self%n_hist, partition(:, j, i), 1_ip)**2 - &
+                              1.0_rp) <= history_span_thresh) then
+                    write(msg, '(A, I0, A)') "The MOs of particle channel ", i, &
+                        " do not span the same space as those the density QN "// &
+                        "object was constructed with."
+                    call self%settings%log(msg, verbosity_error, .true.)
+                    error = 1
+                    return
+                end if
+            end do
         end do
 
     end subroutine ov_partition_density_qn_mo

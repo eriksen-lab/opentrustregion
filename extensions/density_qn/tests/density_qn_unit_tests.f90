@@ -456,6 +456,7 @@ contains
         integer(ip) :: n_tri
 
         n_tri = density_qn%n_hist * (density_qn%n_hist + 1) / 2
+        if (allocated(density_qn%history)) deallocate(density_qn%history)
         allocate(density_qn%history(0))
         allocate(density_qn%v_coulomb(n_tri, n_particle), &
                  density_qn%v_exchange(n_tri, n_particle), &
@@ -1898,14 +1899,16 @@ contains
     logical(c_bool) function test_density_qn_sanity_check() bind(C)
         !
         ! this function tests the subroutine which performs a sanity check for the
-        ! density QN input parameters
+        ! density QN input parameters and the solver settings
         !
+        use opentrustregion_core, only: solver_settings_type
         use otr_density_qn, only: density_qn_settings_type, density_qn_sanity_check, &
                                   qn_methods
         use opentrustregion_unit_tests, only: test_context_type, setup_error_logging
 
         type(test_context_type), target :: context
         type(density_qn_settings_type) :: settings
+        type(solver_settings_type) :: solver_settings
         integer(ip) :: i, error
 
         ! assume tests pass
@@ -1917,7 +1920,7 @@ contains
         ! check if all available QN methods are accepted without a message
         do i = 1, size(qn_methods)
             settings%qn_method = qn_methods(i)
-            call density_qn_sanity_check(settings, error)
+            call density_qn_sanity_check(settings, solver_settings, error)
             if (error /= 0 .or. context%log_message /= "") then
                 write(stderr, *) "test_density_qn_sanity_check failed: Error "// &
                     "thrown for "//trim(qn_methods(i))//" QN method."
@@ -1927,7 +1930,7 @@ contains
 
         ! check if QN method is converted to lowercase
         settings%qn_method = "MS_PSB"
-        call density_qn_sanity_check(settings, error)
+        call density_qn_sanity_check(settings, solver_settings, error)
         if (settings%qn_method /= "ms_psb") then
             write(stderr, *) "test_density_qn_sanity_check failed: QN method not "// &
                 "converted to lowercase."
@@ -1937,7 +1940,7 @@ contains
         ! check if unknown QN method is rejected with an error message
         call setup_error_logging(settings, context)
         settings%qn_method = "unknown"
-        call density_qn_sanity_check(settings, error)
+        call density_qn_sanity_check(settings, solver_settings, error)
         if (error /= 1) then
             write(stderr, *) "test_density_qn_sanity_check failed: Error not "// &
                 "thrown for unknown QN method."
@@ -1946,6 +1949,23 @@ contains
         if (context%log_message == "") then
             write(stderr, *) "test_density_qn_sanity_check failed: No error "// &
                 "message printed for unknown QN method."
+            test_density_qn_sanity_check = .false.
+        end if
+
+        ! check if solver settings selecting the truncated conjugate gradient
+        ! subsystem solver are rejected with an error message
+        call setup_error_logging(settings, context)
+        settings%qn_method = "ms_sr1"
+        solver_settings%subsystem_solver = "tcg"
+        call density_qn_sanity_check(settings, solver_settings, error)
+        if (error /= 1) then
+            write(stderr, *) "test_density_qn_sanity_check failed: Error not "// &
+                "thrown for the truncated conjugate gradient subsystem solver."
+            test_density_qn_sanity_check = .false.
+        end if
+        if (context%log_message == "") then
+            write(stderr, *) "test_density_qn_sanity_check failed: No error "// &
+                "message printed for the truncated conjugate gradient subsystem solver."
             test_density_qn_sanity_check = .false.
         end if
 
@@ -2082,23 +2102,24 @@ contains
             ! assume test passes
             passed = .true.
 
-            ! set up the OAO and density QN objects with an empty history, which is
-            ! removed for the first call
+            ! set up the OAO and density QN objects with an empty history, whose
+            ! current point is not evaluated for the first call
             call setup_density_qn_and_scaled_oao_objects(density_qn, oao, basis_scale, &
                                                          dm_ao, dm_oao, context)
             call setup_empty_history(density_qn, n_particle)
             call arm_host_context(density_qn%settings, context)
-            deallocate(density_qn%history)
+            density_qn%evaluation_stale = .true.
 
-            ! call routine with an orbital rotation before the history exists and
-            ! determine if the potentials the shell keeps are requested and nothing is
-            ! added to the history
+            ! call routine with an orbital rotation before the current point is
+            ! evaluated and determine if the potentials the shell keeps are requested
+            ! and nothing is added to the history
             call random_number(kappa)
             kappa = 0.1_rp * kappa
             mock_requests = [integer(ip) :: ]
             energy = density_qn%obj_func(kappa, error, level_context(density_qn, 1_ip))
             if (error /= 0) then
-                write(stderr, *) test_name//" failed: Produced error without history."
+                write(stderr, *) test_name// &
+                    " failed: Produced error before the current point is evaluated."
                 passed = .false.
             end if
             if (size(mock_requests) /= 1) then
@@ -2111,21 +2132,22 @@ contains
                     "from density matrix evaluating function."
                 passed = .false.
             end if
-            if (allocated(density_qn%history)) then
-                write(stderr, *) test_name// &
-                    " failed: History created by energy evaluation."
+            if (size(density_qn%history) /= 0) then
+                write(stderr, *) test_name//" failed: Point added to the history "// &
+                    "before the current point is evaluated."
                 passed = .false.
             end if
             if (density_qn%model_stale) then
-                write(stderr, *) test_name// &
-                    " failed: Hessian model marked stale without history."
+                write(stderr, *) test_name//" failed: Hessian model marked stale "// &
+                    "before the current point is evaluated."
                 passed = .false.
             end if
 
-            ! call routine again with an empty history and determine if the rotated
-            ! density matrix is added together with the potentials evaluated at it in
-            ! the history basis, while the current density matrix is left untouched
-            allocate(density_qn%history(0))
+            ! call routine again with the current point evaluated and determine if the
+            ! rotated density matrix is added together with the potentials evaluated at
+            ! it in the history basis, while the current density matrix is left
+            ! untouched
+            density_qn%evaluation_stale = .false.
             mock_requests = [integer(ip) :: ]
             energy = density_qn%obj_func(kappa, error, level_context(density_qn, 1_ip))
             if (error /= 0) then
@@ -3360,6 +3382,14 @@ contains
                 "channels not associated."
             test_construct_density_qn_mo = .false.
         end if
+        if (.not. allocated(density_qn%history)) then
+            write(stderr, *) "test_construct_density_qn_mo failed: Empty history "// &
+                "not set up."
+            test_construct_density_qn_mo = .false.
+        else if (size(density_qn%history) /= 0) then
+            write(stderr, *) "test_construct_density_qn_mo failed: History not empty."
+            test_construct_density_qn_mo = .false.
+        end if
 
         ! determine if the MOs of the first channel are kept as the history basis, as a
         ! copy, which the orbital updates do not move, together with their product with
@@ -3496,6 +3526,16 @@ contains
         if (density_qn%provides%project) then
             write(stderr, *) "test_construct_density_qn_oao failed: Projection set "// &
                 "as performed by the object."
+            test_construct_density_qn_oao = .false.
+        end if
+
+        ! determine if the object starts with an empty history
+        if (.not. allocated(density_qn%history)) then
+            write(stderr, *) "test_construct_density_qn_oao failed: Empty history "// &
+                "not set up."
+            test_construct_density_qn_oao = .false.
+        else if (size(density_qn%history) /= 0) then
+            write(stderr, *) "test_construct_density_qn_oao failed: History not empty."
             test_construct_density_qn_oao = .false.
         end if
 

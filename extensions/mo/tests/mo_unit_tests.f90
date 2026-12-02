@@ -1234,8 +1234,9 @@ contains
         !
         ! this function tests the subroutine which performs a sanity check for the
         ! dimensions of orbitals parameterized in the MO basis, of the irreps of their
-        ! MOs and of its settings
+        ! MOs and of its settings and the solver settings
         !
+        use opentrustregion_core, only: solver_settings_type
         use otr_mo, only: mo_settings_type, mo_sanity_check
         use opentrustregion_unit_tests, only: setup_error_logging, test_context_type
 
@@ -1306,6 +1307,7 @@ contains
 
         type(mo_sanity_case_type) :: c
         type(mo_settings_type) :: settings
+        type(solver_settings_type) :: solver_settings
         type(test_context_type), target :: context
         integer(ip) :: i_case, error
 
@@ -1317,9 +1319,9 @@ contains
         do i_case = 1, size(cases)
             c = cases(i_case)
             call setup_error_logging(settings, context)
-            call mo_sanity_check(settings, c%mo_coeff_shape, c%ao_overlap_shape, &
-                                 c%n_occ(:c%n_occ_passed), c%n_particle, c%n_ao, &
-                                 c%n_mo, error)
+            call mo_sanity_check(settings, solver_settings, c%mo_coeff_shape, &
+                                 c%ao_overlap_shape, c%n_occ(:c%n_occ_passed), &
+                                 c%n_particle, c%n_ao, c%n_mo, error)
             if (.not. check_result(c%valid, trim(c%name))) &
                 test_mo_sanity_check = .false.
         end do
@@ -1361,11 +1363,22 @@ contains
         ! rejected
         call setup_error_logging(settings, context)
         settings%static_hess_eigen = "unknown"
-        call mo_sanity_check(settings, [4_ip, 3_ip, 1_ip], [4_ip, 4_ip], [1_ip], 1_ip, &
-                             4_ip, 3_ip, error)
+        call mo_sanity_check(settings, solver_settings, [4_ip, 3_ip, 1_ip], &
+                             [4_ip, 4_ip], [1_ip], 1_ip, 4_ip, 3_ip, error)
         if (.not. check_result( &
             .false., "an unknown static Hessian part eigendecomposition option")) &
             test_mo_sanity_check = .false.
+
+        ! call routine for valid dimensions with solver settings selecting the
+        ! truncated conjugate gradient subsystem solver and determine if they are
+        ! rejected
+        call setup_error_logging(settings, context)
+        settings%static_hess_eigen = "exact"
+        solver_settings%subsystem_solver = "tcg"
+        call mo_sanity_check(settings, solver_settings, [4_ip, 3_ip, 1_ip], &
+                             [4_ip, 4_ip], [1_ip], 1_ip, 4_ip, 3_ip, error)
+        if (.not. check_result(.false., "the truncated conjugate gradient "// &
+                               "subsystem solver")) test_mo_sanity_check = .false.
 
     contains
 
@@ -1381,9 +1394,9 @@ contains
             logical :: passed
 
             call setup_error_logging(settings, context)
-            call mo_sanity_check(settings, [3_ip, 3_ip, size(n_occ, kind=ip)], &
-                                 [3_ip, 3_ip], n_occ, size(n_occ, kind=ip), 3_ip, &
-                                 3_ip, error, orbsym)
+            call mo_sanity_check(settings, solver_settings, &
+                                 [3_ip, 3_ip, size(n_occ, kind=ip)], [3_ip, 3_ip], &
+                                 n_occ, size(n_occ, kind=ip), 3_ip, 3_ip, error, orbsym)
             passed = check_result(valid, name)
 
         end function check_irreps_case

@@ -204,8 +204,9 @@ contains
         end if
 
         ! perform sanity check
-        call mo_sanity_check(local_settings, shape(mo_coeff, kind=ip), shape( &
-            ao_overlap, kind=ip), n_occ, n_particle, n_ao, n_mo, error, orbsym)
+        call mo_sanity_check(local_settings, solver_settings, &
+                             shape(mo_coeff, kind=ip), shape(ao_overlap, kind=ip), &
+                             n_occ, n_particle, n_ao, n_mo, error, orbsym)
         call add_error_origin(error, error_mo, local_settings)
         if (error /= 0) return
 
@@ -286,18 +287,21 @@ contains
 
     end subroutine mo_factory_common
 
-    subroutine mo_sanity_check(settings, mo_coeff_shape, ao_overlap_shape, n_occ, &
-                               n_particle, n_ao, n_mo, error, orbsym)
+    subroutine mo_sanity_check(settings, solver_settings, mo_coeff_shape, &
+                               ao_overlap_shape, n_occ, n_particle, n_ao, n_mo, error, &
+                               orbsym)
         !
         ! this subroutine performs a sanity check for the dimensions of orbitals
         ! parameterized in the MO basis, given the shapes of the MO coefficients (with
         ! the particle channels along the last dimension) and of the AO overlap matrix,
         ! the number of particle channels of the factory and, if given, the irreps of
-        ! the MOs of every particle channel, and the settings
+        ! the MOs of every particle channel, and the settings and solver settings
         !
-        use opentrustregion_core, only: verbosity_error
+        use opentrustregion_core, only: verbosity_error, solver_settings_type
+        use otr_common, only: check_subsystem_solver
 
         type(mo_settings_type), intent(inout) :: settings
+        class(solver_settings_type), intent(in) :: solver_settings
         integer(ip), intent(in) :: mo_coeff_shape(3), ao_overlap_shape(2), n_occ(:), &
                                    n_particle, n_ao, n_mo
         integer(ip), intent(out) :: error
@@ -387,6 +391,11 @@ contains
         ! convert the option of the eigendecomposition of the static part of the
         ! Hessian to lowercase and check it
         call check_static_hess_eigen(settings, error)
+        if (error /= 0) return
+
+        ! check that the solver settings do not select a subsystem solver which the
+        ! extensions do not support yet
+        call check_subsystem_solver(solver_settings, settings, error)
 
     end subroutine mo_sanity_check
 
