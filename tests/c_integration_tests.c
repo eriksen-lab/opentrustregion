@@ -39,7 +39,7 @@
  * Hartmann 6D function
  * ------------------------------------------------------------------ */
 
-#define N_PARAM 6
+#define N_PARAM HARTMANN6D_N_PARAM
 #define N_TERM 4
 
 extern const c_int hartmann6d_n_param;
@@ -81,6 +81,8 @@ typedef struct {
   int in_nested;
   int outer_used_inner_hess_x;
   int get_extra_trial_vectors_called;
+  int stability_hess_x_called;
+  int approx_hess_x_called;
   int stability_get_extra_trial_vectors_called;
   int stability_conv_check_called;
   c_real stability_residual_rms_seen;
@@ -97,7 +99,7 @@ static void exp_terms(const c_real x[N_PARAM], c_real out[N_TERM]) {
   }
 }
 
-static c_real hartmann_func(const c_real x[N_PARAM]) {
+c_real hartmann_func(const c_real x[N_PARAM]) {
   c_real e[N_TERM];
   exp_terms(x, e);
   c_real f = 0.0;
@@ -106,7 +108,7 @@ static c_real hartmann_func(const c_real x[N_PARAM]) {
   return f;
 }
 
-static void hartmann_grad(const c_real x[N_PARAM], c_real grad[N_PARAM]) {
+void hartmann_grad(const c_real x[N_PARAM], c_real grad[N_PARAM]) {
   c_real e[N_TERM];
   exp_terms(x, e);
   for (int j = 0; j < N_PARAM; j++) {
@@ -117,7 +119,7 @@ static void hartmann_grad(const c_real x[N_PARAM], c_real grad[N_PARAM]) {
   }
 }
 
-static void hartmann_hess(const c_real x[N_PARAM], c_real hess[N_PARAM][N_PARAM]) {
+void hartmann_hess(const c_real x[N_PARAM], c_real hess[N_PARAM][N_PARAM]) {
   c_real e[N_TERM];
   exp_terms(x, e);
   for (int i = 0; i < N_PARAM; i++) {
@@ -149,7 +151,8 @@ static c_int hess_x_fun(const c_real *x, c_real *hx, void *context) {
     return 1;
   if (ctx->stability_state)
     ctx->n_hess_x_seen = ctx->stability_state->n_hess_x;
-  /* the internal stability check of a solve calls this function too, the last time
+  /* the internal stability check of a solve calls this function too, directly or
+   * through the Hessian linear transformation of the stability check, the last time
    * after all its other Hessian linear transformations */
   if (ctx->solver_state)
     ctx->nested_n_hess_x_seen = ctx->solver_state->stability_state.n_hess_x;
@@ -265,6 +268,27 @@ static c_int stability_get_extra_trial_vectors(c_real *trial_vectors,
   for (c_int i = 0; i < n_extra_trial_vectors * N_PARAM; ++i)
     trial_vectors[i] = 0.0;
   return 0;
+}
+
+/* The Hessian linear transformation of the internal stability check, which the
+ * stability check uses instead of the one the orbital update returns. */
+static c_int stability_hess_x(const c_real *x, c_real *hx, void *context) {
+  hartmann_context *ctx = context;
+  if (!ctx)
+    return 1;
+  ctx->stability_hess_x_called = 1;
+  return hess_x_fun(x, hx, context);
+}
+
+/* An approximate Hessian linear transformation for the stability settings, which the
+ * stability check only uses for extra trial vectors when no extra trial vector
+ * function is provided. */
+static c_int approx_hess_x(const c_real *x, c_real *hx, void *context) {
+  hartmann_context *ctx = context;
+  if (!ctx)
+    return 1;
+  ctx->approx_hess_x_called = 1;
+  return hess_x_fun(x, hx, context);
 }
 
 /* Convergence check of the stability check, which reads the RMS residual of the lowest
@@ -435,7 +459,8 @@ static bool hartmann_dimensions_match(const char *test_name) {
   return false;
 }
 
-/* the capture of the standard error declared in c_integration_tests.h */
+/* the capture of the standard error declared in c_integration_tests.h, which the
+ * integration tests of the extensions use too */
 static FILE *stderr_capture;
 static int saved_stderr;
 
@@ -540,6 +565,7 @@ bool test_settings_layout(void) {
    * only one is set at a time so that swapped logicals can be told apart */
   static const char *logicals[] = {"stability",
                                    "line_search",
+                                   "refresh_hess",
                                    "grad_noise",
                                    "hess_symm",
                                    "initialized",
@@ -552,6 +578,7 @@ bool test_settings_layout(void) {
     get_reference_solver_values(&s, logicals[i]);
     const c_bool *read[] = {&s.stability,
                             &s.line_search,
+                            &s.refresh_hess,
                             &s.grad_noise,
                             &s.hess_symm,
                             &s.initialized,
@@ -586,6 +613,7 @@ bool test_settings_layout(void) {
     ok &= check_field((uintptr_t)s.project, "project");
     ok &= check_field((uintptr_t)s.get_extra_trial_vectors, "get_extra_trial_vectors");
     ok &= check_field((uintptr_t)s.conv_check, "conv_check");
+    ok &= check_field((uintptr_t)s.stability_hess_x, "stability_hess_x");
     ok &= check_field((uintptr_t)s.logger, "logger");
     ok &= check_field((uintptr_t)s.context, "context");
     ok &= check_field(s.conv_tol, "conv_tol");
@@ -606,6 +634,7 @@ bool test_settings_layout(void) {
     stability_settings_type ss = s.stability_settings;
     ok &= check_field((uintptr_t)ss.precond, "stability_settings.precond");
     ok &= check_field((uintptr_t)ss.project, "stability_settings.project");
+    ok &= check_field((uintptr_t)ss.approx_hess_x, "stability_settings.approx_hess_x");
     ok &= check_field((uintptr_t)ss.get_extra_trial_vectors,
                       "stability_settings.get_extra_trial_vectors");
     ok &= check_field((uintptr_t)ss.conv_check, "stability_settings.conv_check");
@@ -735,9 +764,11 @@ bool test_solver_c(void) {
   settings.get_extra_trial_vectors = get_extra_trial_vectors;
   settings.logger = logger;
   settings.conv_check = conv_check_nested;
+  settings.stability_hess_x = stability_hess_x;
   settings.stability = true;
   settings.stability_settings.precond = stability_precond;
   settings.stability_settings.project = stability_project;
+  settings.stability_settings.approx_hess_x = approx_hess_x;
   settings.stability_settings.get_extra_trial_vectors =
       stability_get_extra_trial_vectors;
   settings.stability_settings.conv_check = stability_conv_check;
@@ -827,6 +858,12 @@ bool test_solver_c(void) {
                     "called.\n");
     ok = false;
   }
+  if (!ctx.stability_hess_x_called) {
+    fprintf(stderr, "test_solver_c failed: Hessian linear transformation of the "
+                    "stability check was not called by the internal stability "
+                    "check.\n");
+    ok = false;
+  }
   if (!ctx.stability_get_extra_trial_vectors_called) {
     fprintf(stderr, "test_solver_c failed: Extra trial vector function set on the "
                     "nested stability settings was not called by the internal "
@@ -862,6 +899,38 @@ bool test_solver_c(void) {
   if (ctx.outer_used_inner_hess_x) {
     fprintf(stderr, "test_solver_c failed: After the nested stability check the outer "
                     "solve resumed against the nested call's callbacks.\n");
+    ok = false;
+  }
+
+  /* solve again without an extra trial vector function of the nested settings, which
+   * the internal stability check does not inherit, so that it reaches the approximate
+   * Hessian linear transformation of the nested settings instead, and without a
+   * Hessian linear transformation of the stability check, so that the internal
+   * stability check calls the one the orbital update returns, which finds the state of
+   * the internal stability check current */
+  memcpy(ctx.curr_vars, hartmann6d_near_minimum, sizeof(ctx.curr_vars));
+  ctx.approx_hess_x_called = 0;
+  ctx.stability_hess_x_called = 0;
+  ctx.nested_n_hess_x_seen = -1;
+  settings.stability_settings.get_extra_trial_vectors = NULL;
+  settings.stability_hess_x = NULL;
+  error = solver(update_orbs, obj_func, N_PARAM, &settings, &state);
+  if (error != 0) {
+    fprintf(stderr, "test_solver_c failed: Produced error without an extra trial "
+                    "vector function of the nested settings.\n");
+    ok = false;
+  }
+  if (!ctx.approx_hess_x_called) {
+    fprintf(stderr, "test_solver_c failed: Approximate Hessian linear transformation "
+                    "set on the nested stability settings was not called by the "
+                    "internal stability check.\n");
+    ok = false;
+  }
+  if (ctx.stability_hess_x_called ||
+      ctx.nested_n_hess_x_seen != state.stability_state.n_hess_x - 1) {
+    fprintf(stderr, "test_solver_c failed: Hessian linear transformation of the "
+                    "orbital update was not called by the internal stability check "
+                    "with its state current.\n");
     ok = false;
   }
 
@@ -912,6 +981,7 @@ bool test_stability_check_c(void) {
   settings.context = &ctx;
   settings.precond = precond;
   settings.project = project;
+  settings.approx_hess_x = approx_hess_x;
   settings.get_extra_trial_vectors = get_extra_trial_vectors;
   settings.conv_check = stability_conv_check;
   settings.logger = logger;
@@ -1036,8 +1106,11 @@ bool test_stability_check_c(void) {
     ok = false;
   }
 
-  /* also exercise the no-direction path, with the state, which the convergence check
-   * reads */
+  /* also exercise the no-direction path, without extra trial vector function so that
+   * the extra trial vectors are taken from the approximate Hessian linear
+   * transformation, with the state, which the convergence check reads */
+  settings.get_extra_trial_vectors = NULL;
+  ctx.approx_hess_x_called = 0;
   stable = true;
   error =
       stability_check(h_diag, hess_x_fun, N_PARAM, &stable, &settings, &state, NULL);
@@ -1049,6 +1122,12 @@ bool test_stability_check_c(void) {
   if (stable) {
     fprintf(stderr, "test_stability_check_c failed: Stability incorrectly classifies "
                     "stability of saddle point when not passing direction.\n");
+    ok = false;
+  }
+  if (!ctx.approx_hess_x_called) {
+    fprintf(stderr, "test_stability_check_c failed: Approximate Hessian linear "
+                    "transformation was not called without extra trial vector "
+                    "function.\n");
     ok = false;
   }
 

@@ -4,6 +4,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
+import gc
 import os
 import sys
 import copy
@@ -11,8 +12,8 @@ import signal
 import threading
 import unittest
 import warnings
+import weakref
 from ctypes import (
-    CDLL,
     c_bool,
     pointer,
     c_char_p,
@@ -22,9 +23,10 @@ from ctypes import (
     addressof,
     Array,
     byref,
-    cast,
     Structure,
     POINTER,
+    cast,
+    string_at,
 )
 from unittest.mock import patch
 from functools import partial
@@ -48,26 +50,32 @@ from pyopentrustregion.python_interface import (
     ext,
     _load_lib,
     running_call,
+    calling_call,
     defer_interruption,
     LibraryCall,
     ObjFuncInterface,
     HessXInterface,
     UpdateOrbsInterface,
-    PrecondInterface,
-    ProjectInterface,
-    GetExtraTrialVectorsInterface,
-    ConvCheckInterface,
-    LoggerInterface,
+    c_buffer,
+    write_back,
     check_struct_sizes,
     hess_x_interface_type,
     precond_interface_type,
     project_interface_type,
     get_extra_trial_vectors_interface_type,
     conv_check_interface_type,
+    logger_interface_type,
 )
 
 # load the testsuite library
 lib = _load_lib([f"libotrtestsuite.{ext}"])
+
+
+def print_separator(string: str):
+    sep_length = 70
+    print(sep_length * "-")
+    print(string)
+    print(sep_length * "-")
 
 
 # define all tests in alphabetical order
@@ -89,6 +97,7 @@ fortran_tests = {
         "generate_trial_vectors",
         "get_stability_trial_space",
         "gram_schmidt",
+        "inherit_solver_callbacks",
         "init_defaults",
         "init_rng",
         "invoke_get_extra_trial_vectors",
@@ -100,6 +109,7 @@ fortran_tests = {
         "jacobi_davidson_correction",
         "level_shifted_davidson",
         "level_shifted_diag_precond",
+        "level_shifted_divisors",
         "lowest_h_diag_unit_vectors",
         "mat_diag",
         "mat_lowest_eigpairs",
@@ -124,8 +134,10 @@ fortran_tests = {
         "string_to_lowercase",
         "symm_mat_diag",
         "truncated_conjugate_gradient",
+        "warn_uninitialized_settings",
     ],
     "c_interface_unit_tests": [
+        "approx_hess_x_f_wrapper",
         "assign_solver_c_f",
         "assign_solver_f_c",
         "assign_solver_state_c_f",
@@ -135,9 +147,11 @@ fortran_tests = {
         "character_from_c",
         "character_to_c",
         "conv_check_f_wrapper",
+        "convert_solver_settings_c",
         "copy_state_to_c",
         "get_extra_trial_vectors_f_wrapper",
         "hess_x_f_wrapper",
+        "hess_x_f_wrapper_impl",
         "init_solver_settings_c",
         "init_stability_settings_c",
         "logger_f_wrapper",
@@ -148,6 +162,7 @@ fortran_tests = {
         "solver_settings_size",
         "solver_state_size",
         "stability_check_c_wrapper",
+        "stability_hess_x_f_wrapper",
         "stability_settings_size",
         "stability_state_size",
         "store_optional_c_callbacks",
@@ -225,6 +240,81 @@ def reference_state(name, field_type):
     return value
 
 
+def call_from_library(library_call, interface, *args):
+    """
+    this function calls an interface to a Python callback function as the library of
+    a call does, with the call marked as the one whose library runs innermost
+    """
+    outer = running_call.get()
+    running_call.set(library_call)
+    try:
+        return interface(*args)
+    finally:
+        running_call.set(outer)
+
+
+def check_callback_interfaces(
+    test_name, interfaces, read_only, input_array, n_param=None
+):
+    """
+    this function checks that interfaces to Python callback functions, given by name
+    as functions calling the interface with a callback function, report an exception
+    or an interruption raised by the callback function as an error and keep it with
+    the call whose library called them, which has the given number of parameters, and
+    that those named in read_only hand the callback function their input, the given
+    array, read-only as its first argument, so that writing into it is reported as an
+    error and leaves the input unchanged
+    """
+    test_passed = True
+
+    def raising(error_type):
+        def callback(*args):
+            raise error_type("callback function failure")
+
+        return callback
+
+    for error_type in (ValueError, KeyboardInterrupt):
+        for name, call in interfaces.items():
+            library_call = LibraryCall(test_name, n_param)
+            if call_from_library(library_call, call, raising(error_type)) != 1:
+                print(
+                    f" {test_name} failed: {error_type.__name__} raised by {name} not "
+                    "reported as error."
+                )
+                test_passed = False
+            kept = (
+                library_call.failure
+                if issubclass(error_type, Exception)
+                else library_call.interruption
+            )
+            if not isinstance(kept, error_type):
+                print(
+                    f" {test_name} failed: {error_type.__name__} raised by {name} not "
+                    "kept with the call."
+                )
+                test_passed = False
+
+    def writing_into_input(array, *args):
+        array += 1.0
+
+    original = input_array.copy()
+    for name in read_only:
+        library_call = LibraryCall(test_name, n_param)
+        error = call_from_library(library_call, interfaces[name], writing_into_input)
+        if error != 1 or not isinstance(library_call.failure, ValueError):
+            print(
+                f" {test_name} failed: Writing into the input of the {name} not "
+                "reported as error."
+            )
+            test_passed = False
+        if not np.array_equal(input_array, original):
+            print(f" {test_name} failed: Input of the {name} changed.")
+            test_passed = False
+            input_array[...] = original
+
+    return test_passed
+
+
 # define function to add tests to test classes
 def add_tests(cls):
 
@@ -245,6 +335,10 @@ def add_tests(cls):
     return cls
 
 
+# number of parameters
+n_param = c_int.in_dll(lib, "test_n_param").value
+
+
 @add_tests
 class OpenTrustRegionUnitTests(unittest.TestCase):
     """
@@ -255,9 +349,7 @@ class OpenTrustRegionUnitTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        print(50 * "-")
-        print("Running unit tests for OpenTrustRegion...")
-        print(50 * "-")
+        print_separator("Running unit tests for OpenTrustRegion...")
         return super().setUpClass()
 
 
@@ -271,9 +363,7 @@ class CInterfaceUnitTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        print(50 * "-")
-        print("Running unit tests for C interface...")
-        print(50 * "-")
+        print_separator("Running unit tests for C interface...")
         return super().setUpClass()
 
 
@@ -284,9 +374,7 @@ class PyInterfaceUnitTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        print(50 * "-")
-        print("Running unit tests for Python interface...")
-        print(50 * "-")
+        print_separator("Running unit tests for Python interface...")
 
         return super().setUpClass()
 
@@ -303,6 +391,14 @@ class PyInterfaceUnitTests(unittest.TestCase):
         this function is a mock function for the projection function
         """
         vector[:] = 2 * vector
+
+    @staticmethod
+    def _mock_hess_x(x, hess_x):
+        """
+        this function is a mock function for the Hessian linear transformation
+        function
+        """
+        hess_x[:] = 4 * x
 
     @staticmethod
     def _mock_get_extra_trial_vectors(trial_vectors):
@@ -332,7 +428,6 @@ class PyInterfaceUnitTests(unittest.TestCase):
         """
         this function tests the solver python interface
         """
-        n_param = c_int.in_dll(lib, "test_n_param").value
 
         def mock_obj_func(kappa):
             """
@@ -374,12 +469,16 @@ class PyInterfaceUnitTests(unittest.TestCase):
             "get_extra_trial_vectors", self._mock_get_extra_trial_vectors
         )
         settings.conv_check = self._mock_conv_check
+        settings.stability_hess_x = recording("stability_hess_x", self._mock_hess_x)
         settings.logger = messages.append
         settings.stability_settings.precond = recording(
             "stability_precond", self._mock_precond
         )
         settings.stability_settings.project = recording(
             "stability_project", self._mock_project
+        )
+        settings.stability_settings.approx_hess_x = recording(
+            "stability_approx_hess_x", self._mock_hess_x
         )
         settings.stability_settings.get_extra_trial_vectors = recording(
             "stability_get_extra_trial_vectors", self._mock_get_extra_trial_vectors
@@ -410,20 +509,14 @@ class PyInterfaceUnitTests(unittest.TestCase):
             )
 
         # call solver python interface with optional arguments, the result of the mock
-        # is cleared before and read right after the call, and check that the call
-        # leaves the settings object unchanged, so that calls running at the same time
-        # can share it
+        # is cleared before and read right after the call, and keep the C settings to
+        # check that the calls leave them unchanged
+        c_settings = bytes(settings.settings_c)
         interface_flag = c_bool.in_dll(lib, "test_solver_interface")
         interface_flag.value = False
         state = SolverState()
-        settings_c_before = bytes(settings.settings_c)
         solver(mock_update_orbs, mock_obj_func, n_param, settings, state=state)
         interface_passed = interface_flag.value
-        settings_kept = bytes(settings.settings_c) == settings_c_before
-        if not settings_kept:
-            print(
-                " test_solver_py_interface failed: Settings object written by the call."
-            )
 
         # check that the state is passed, which the mock fills with the reference
         # values
@@ -440,8 +533,10 @@ class PyInterfaceUnitTests(unittest.TestCase):
             "precond",
             "project",
             "get_extra_trial_vectors",
+            "stability_hess_x",
             "stability_precond",
             "stability_project",
+            "stability_approx_hess_x",
             "stability_get_extra_trial_vectors",
             "stability_conv_check",
         ]:
@@ -490,6 +585,11 @@ class PyInterfaceUnitTests(unittest.TestCase):
                 "function was not reported."
             )
 
+        # the C settings are left unchanged by the calls and by assigning another
+        # logging function
+        c_settings_kept = bytes(settings.settings_c) == c_settings
+        if not c_settings_kept:
+            print(" test_solver_py_interface failed: C settings changed by the calls.")
         # an orbital update that raises makes the solver fail with the exception as the
         # cause of the reported error, which a library calling it right away shows
         update_orbs_failure = ValueError("orbital update failure")
@@ -559,12 +659,12 @@ class PyInterfaceUnitTests(unittest.TestCase):
 
         self.assertTrue(
             interface_passed
-            and settings_kept
             and state_passed
             and test_logger
             and callbacks_called
             and logger_error_reported
             and callback_error_reported
+            and c_settings_kept
             and update_orbs_error_reported
             and interruption_raised
             and no_settings_passed,
@@ -581,7 +681,6 @@ class PyInterfaceUnitTests(unittest.TestCase):
         """
         this function tests the stability check python interface
         """
-        n_param = c_int.in_dll(lib, "test_n_param").value
         h_diag = np.full(n_param, 3.0, dtype=np.float64)
 
         def mock_hess_x(x, hess_x):
@@ -592,6 +691,7 @@ class PyInterfaceUnitTests(unittest.TestCase):
         settings = StabilitySettings()
         settings.precond = self._mock_precond
         settings.project = self._mock_project
+        settings.approx_hess_x = mock_hess_x
         settings.get_extra_trial_vectors = self._mock_get_extra_trial_vectors
         settings.conv_check = self._mock_conv_check
         settings.logger = messages.append
@@ -610,21 +710,20 @@ class PyInterfaceUnitTests(unittest.TestCase):
 
         # call stability check python interface with optional arguments, the result of
         # the mock is cleared before and read right after the call, and check that the
-        # call leaves the settings object unchanged, so that calls running at the same
-        # time can share it
+        # call leaves the C settings unchanged
         interface_flag = c_bool.in_dll(lib, "test_stability_check_interface")
         interface_flag.value = False
         state = StabilityState()
-        settings_c_before = bytes(settings.settings_c)
+        c_settings = bytes(settings.settings_c)
         stable = stability_check(
             h_diag, mock_hess_x, n_param, settings, kappa=kappa, state=state
         )
         interface_passed = interface_flag.value
-        settings_kept = bytes(settings.settings_c) == settings_c_before
-        if not settings_kept:
+        c_settings_kept = bytes(settings.settings_c) == c_settings
+        if not c_settings_kept:
             print(
-                " test_stability_check_py_interface failed: Settings object written by "
-                "the call."
+                " test_stability_check_py_interface failed: C settings changed by the "
+                "call."
             )
 
         # check that the state is passed, which the mock fills with the reference
@@ -788,7 +887,7 @@ class PyInterfaceUnitTests(unittest.TestCase):
 
         self.assertTrue(
             interface_passed
-            and settings_kept
+            and c_settings_kept
             and state_passed
             and test_logger
             and stable
@@ -848,6 +947,22 @@ class PyInterfaceUnitTests(unittest.TestCase):
                     test_passed = False
         return test_passed
 
+    @staticmethod
+    def _settings_values(settings):
+        """
+        this function returns the bytes of the C struct of a settings object without
+        the C callback functions, which every settings object builds for itself, also
+        those of the nested stability check settings
+        """
+        settings_c = type(settings.settings_c).from_buffer_copy(settings.settings_c)
+        structs = [(settings_c, settings)]
+        if hasattr(settings, "stability_settings"):
+            structs.append((settings_c.stability_settings, settings.stability_settings))
+        for struct, owner in structs:
+            for name in owner.callback_fields:
+                setattr(struct, name, None)
+        return bytes(settings_c)
+
     def _settings_safeguarded(self, test_name, settings):
         """
         this function checks that a settings object accepts no attribute that is not a
@@ -887,7 +1002,7 @@ class PyInterfaceUnitTests(unittest.TestCase):
             for original, duplicate in zip(all_settings, copies):
                 # the copy holds the same settings, a change of which leaves the
                 # original unchanged
-                if bytes(duplicate.settings_c) != bytes(original.settings_c):
+                if self._settings_values(duplicate) != self._settings_values(original):
                     print(f" {test_name} failed: The {case} holds other settings.")
                     test_passed = False
                 conv_tol = original.conv_tol
@@ -909,32 +1024,44 @@ class PyInterfaceUnitTests(unittest.TestCase):
                     )
                     test_passed = False
 
+        # settings with a context, which only the wiring of a factory sets, whose object
+        # calls the callback functions of these settings, can not be copied, also when
+        # nested
+        for some_settings in all_settings:
+            some_settings.settings_c.context = 0x1000
+            for copy_function, case in [
+                (copy.copy, "copy"),
+                (copy.deepcopy, "deep copy"),
+            ]:
+                try:
+                    copy_function(some_settings)
+                    print(f" {test_name} failed: Wired settings allow a {case}.")
+                    test_passed = False
+                except TypeError:
+                    pass
+            some_settings.settings_c.context = None
+
         return test_passed
 
     @staticmethod
     def _callbacks_wired(test_name, settings_class):
         """
-        this function checks that the interfaces a settings object sets up for a call
-        leave the C function pointer of an unset optional callback function null and
-        point that of a set one at an interface the call keeps, which reports an
-        exception raised by the callback function as an error and keeps it with the
-        call, also for the nested stability check settings
+        this function checks that the C callback functions of a settings object report
+        an exception raised by the callable assigned to a callback function as an error
+        and keep it with the call whose library called them, also for the nested
+        stability check settings
         """
         test_passed = True
         n_param = 2
         vector = np.zeros(n_param)
         vector_ptr = vector.ctypes.data_as(POINTER(c_real))
-        callbacks = {
-            "precond": (
-                precond_interface_type,
-                (vector_ptr, pointer(c_real(1.0)), vector_ptr),
-            ),
-            "project": (project_interface_type, (vector_ptr,)),
-            "get_extra_trial_vectors": (
-                get_extra_trial_vectors_interface_type,
-                (vector_ptr, 1),
-            ),
-            "conv_check": (conv_check_interface_type, (pointer(c_bool()),)),
+        arguments = {
+            "precond": (vector_ptr, pointer(c_real(1.0)), vector_ptr),
+            "project": (vector_ptr,),
+            "get_extra_trial_vectors": (vector_ptr, 1),
+            "conv_check": (pointer(c_bool()),),
+            "stability_hess_x": (vector_ptr, vector_ptr),
+            "approx_hess_x": (vector_ptr, vector_ptr),
         }
 
         def raising(failure):
@@ -943,71 +1070,29 @@ class PyInterfaceUnitTests(unittest.TestCase):
 
             return callback
 
-        def levels(settings, settings_c):
-            # the settings and their C struct, and those of the nested settings
-            pairs = [(settings, settings_c, "")]
-            if hasattr(settings, "stability_settings"):
-                pairs.append(
-                    (
-                        settings.stability_settings,
-                        settings_c.stability_settings,
-                        "stability_settings.",
-                    )
-                )
-            return pairs
-
-        # an unset optional callback function leaves its C function pointer null, also
-        # where the C struct held one, and the call keeps no interface for it
+        # every callback function with an error code raises an exception of its own
         settings = settings_class()
-        settings_c = settings.c_struct.from_buffer_copy(settings.settings_c)
-        for some_settings, some_settings_c, _ in levels(settings, settings_c):
-            for name in some_settings.callback_fields:
-                setattr(some_settings_c, name, 1)
-        interfaces = []
-        settings.set_optional_callbacks(
-            settings_c, interfaces, LibraryCall("solver", n_param)
-        )
-        if any(interfaces) or any(
-            getattr(some_settings_c, name)
-            for some_settings, some_settings_c, _ in levels(settings, settings_c)
-            for name in some_settings.callback_fields
-        ):
-            print(
-                f" {test_name} failed: Unset optional callback does not leave a null "
-                "function pointer."
-            )
-            test_passed = False
-
-        # every optional callback function raises an exception of its own
+        all_settings = [(settings, "")]
+        if hasattr(settings, "stability_settings"):
+            all_settings.append((settings.stability_settings, "stability_settings."))
         failures = {}
-        for some_settings, _, prefix in levels(settings, settings_c):
-            for name in callbacks:
+        for some_settings, prefix in all_settings:
+            for name in arguments.keys() & some_settings.callback_fields.keys():
                 failures[prefix + name] = ValueError(prefix + name)
                 setattr(some_settings, name, raising(failures[prefix + name]))
 
-        # set up the interfaces in a copy of the C struct, check that each C function
-        # pointer points at an interface the call keeps and call each of them
-        settings_c = settings.c_struct.from_buffer_copy(settings.settings_c)
-        library_call = LibraryCall("solver", n_param)
-        interfaces = []
-        settings.set_optional_callbacks(settings_c, interfaces, library_call)
-        kept = {c_void_p.from_buffer(i).value for i in interfaces if i is not None}
-        for _, some_settings_c, prefix in levels(settings, settings_c):
-            for name, (interface_type, args) in callbacks.items():
-                if getattr(some_settings_c, name) not in kept:
-                    print(
-                        f" {test_name} failed: Interface of {prefix}{name} not kept "
-                        "by the call."
-                    )
-                    test_passed = False
-                    continue
-                library_call.failure = None
+        # call the C callback function of each callback function as the library of a
+        # call does
+        for some_settings, prefix in all_settings:
+            for name in arguments.keys() & some_settings.callback_fields.keys():
+                library_call = LibraryCall("solver", n_param)
                 interface = cast(
-                    c_void_p(getattr(some_settings_c, name)), interface_type
+                    c_void_p(getattr(some_settings.settings_c, name)),
+                    some_settings.callback_fields[name][1],
                 )
-                if interface(*args, None) != 1 or (
-                    library_call.failure is not failures[prefix + name]
-                ):
+                if call_from_library(
+                    library_call, interface, *arguments[name], None
+                ) != 1 or (library_call.failure is not failures[prefix + name]):
                     print(
                         f" {test_name} failed: Exception raised by {prefix}{name} not "
                         "reported as error or not kept."
@@ -1334,126 +1419,141 @@ class PyInterfaceUnitTests(unittest.TestCase):
 
     def test_callback_interfaces(self):
         """
-        this function tests that the interfaces to the Python callback functions
-        report an exception or an interruption as an error and keep it with the call,
-        also one of the interface itself, that they mark a callback function as
-        innermost while it runs, that the convergence check interface passes on the
-        result, that the logging interface keeps its first exception and an
-        interruption and that the next callback functions report a kept interruption
-        without being called
+        this function tests that the interfaces to the Python callback functions,
+        those of the settings reached through the C callback functions the settings
+        build, report an exception or an interruption as an error and keep it with the
+        call whose library called them, also one of the interface itself and one
+        called outside a call into the library, also for an interface called by two
+        calls nested in one another, that they hand the callback functions their inputs
+        read-only and mark a callback function as innermost while it runs, that the
+        convergence check interfaces pass on the result, that the logging interface
+        keeps its first exception and an interruption and that the next callback
+        functions report a kept interruption without being called
         """
         test_passed = True
         n_param = 2
         vector = np.zeros(n_param)
         vector_ptr = vector.ctypes.data_as(POINTER(c_real))
-
-        def raising(error_type):
-            def callback(*args):
-                raise error_type("callback function failure")
-
-            return callback
-
-        for error_type in (ValueError, KeyboardInterrupt):
-            for name, make_interface, args in [
-                (
-                    "objective function",
-                    lambda call: ObjFuncInterface(raising(error_type), call),
-                    (vector_ptr, pointer(c_real())),
-                ),
-                (
-                    "Hessian linear transformation",
-                    lambda call: HessXInterface(raising(error_type), call),
-                    (vector_ptr, vector_ptr),
-                ),
-                (
-                    "orbital update",
-                    lambda call: UpdateOrbsInterface(raising(error_type), call),
-                    (vector_ptr, pointer(c_real()), vector_ptr, vector_ptr, None),
-                ),
-                (
-                    "preconditioner",
-                    lambda call: PrecondInterface(raising(error_type), call),
-                    (vector_ptr, pointer(c_real(1.0)), vector_ptr),
-                ),
-                (
-                    "projection",
-                    lambda call: ProjectInterface(raising(error_type), call),
-                    (vector_ptr,),
-                ),
-                (
-                    "extra trial vector function",
-                    lambda call: GetExtraTrialVectorsInterface(
-                        raising(error_type), call
-                    ),
-                    (vector_ptr, 1),
-                ),
-                (
-                    "convergence check",
-                    lambda call: ConvCheckInterface(raising(error_type), call),
-                    (pointer(c_bool()),),
-                ),
-            ]:
-                library_call = LibraryCall("solver", n_param)
-                if make_interface(library_call)(*args, None) != 1:
-                    print(
-                        f" test_callback_interfaces failed: {error_type.__name__} "
-                        f"raised by {name} not reported as error."
-                    )
-                    test_passed = False
-                kept = (
-                    library_call.failure
-                    if issubclass(error_type, Exception)
-                    else library_call.interruption
-                )
-                if not isinstance(kept, error_type):
-                    print(
-                        f" test_callback_interfaces failed: {error_type.__name__} "
-                        f"raised by {name} not kept."
-                    )
-                    test_passed = False
-
-        # the interfaces hand the callback functions their inputs read-only, so that
-        # writing into one is reported as an error of the callback function and leaves
-        # the input unchanged
-        def writing_into_input(array, *args):
-            array[0] = 1.0
-
         output = np.zeros(n_param)
         output_ptr = output.ctypes.data_as(POINTER(c_real))
-        for name, make_interface, args in [
-            (
+
+        # settings whose C callback functions are called below, kept alive until then,
+        # since these belong to the settings
+        called_settings = []
+
+        def settings_callback(settings, name, func, interface_type):
+            """
+            this function assigns a callable to a callback function of settings and
+            returns their C callback function
+            """
+            setattr(settings, name, func)
+            called_settings.append(settings)
+            return interface_type(getattr(settings.settings_c, name))
+
+        # every interface, called with a callback function, with the vector as its
+        # input and the output as its output
+        interfaces = {
+            "objective function": lambda func: ObjFuncInterface(func)(
+                vector_ptr, pointer(c_real()), None
+            ),
+            "Hessian linear transformation": lambda func: HessXInterface(func)(
+                vector_ptr, output_ptr, None
+            ),
+            "orbital update": lambda func: UpdateOrbsInterface(func)(
+                vector_ptr, pointer(c_real()), output_ptr, output_ptr, None, None
+            ),
+            "preconditioner": lambda func: settings_callback(
+                SolverSettings(), "precond", func, precond_interface_type
+            )(vector_ptr, pointer(c_real(1.0)), output_ptr, None),
+            "projection": lambda func: settings_callback(
+                SolverSettings(), "project", func, project_interface_type
+            )(vector_ptr, None),
+            "extra trial vector function": lambda func: settings_callback(
+                SolverSettings(),
+                "get_extra_trial_vectors",
+                func,
+                get_extra_trial_vectors_interface_type,
+            )(output_ptr, 1, None),
+            "convergence check": lambda func: settings_callback(
+                SolverSettings(), "conv_check", func, conv_check_interface_type
+            )(pointer(c_bool()), None),
+            "Hessian linear transformation of the stability check": (
+                lambda func: settings_callback(
+                    SolverSettings(), "stability_hess_x", func, hess_x_interface_type
+                )(vector_ptr, output_ptr, None)
+            ),
+        }
+
+        # every interface reports an exception or an interruption as an error and keeps
+        # it with the call, and those whose callback function receives an input hand it
+        # over read-only
+        test_passed &= check_callback_interfaces(
+            "test_callback_interfaces",
+            interfaces,
+            [
                 "objective function",
-                lambda call: ObjFuncInterface(writing_into_input, call),
-                (vector_ptr, pointer(c_real())),
-            ),
-            (
                 "Hessian linear transformation",
-                lambda call: HessXInterface(writing_into_input, call),
-                (vector_ptr, output_ptr),
-            ),
-            (
                 "orbital update",
-                lambda call: UpdateOrbsInterface(writing_into_input, call),
-                (vector_ptr, pointer(c_real()), output_ptr, output_ptr, None),
-            ),
-            (
                 "preconditioner",
-                lambda call: PrecondInterface(writing_into_input, call),
-                (vector_ptr, pointer(c_real(1.0)), output_ptr),
-            ),
-        ]:
-            library_call = LibraryCall("solver", n_param)
-            error = make_interface(library_call)(*args, None)
-            if error != 1 or not isinstance(library_call.failure, ValueError):
-                print(
-                    f" test_callback_interfaces failed: Writing into the input of the "
-                    f"{name} not reported as error."
+                "Hessian linear transformation of the stability check",
+            ],
+            vector,
+            n_param,
+        )
+
+        # a callback function of settings called outside a call into the library,
+        # which leaves the number of parameters unknown, reports an error
+        settings = SolverSettings()
+        settings.project = lambda vector: None
+        if project_interface_type(settings.settings_c.project)(vector_ptr, None) != 1:
+            print(
+                " test_callback_interfaces failed: Callback function called outside a "
+                "call into the library does not report an error."
+            )
+            test_passed = False
+
+        # an interface called by two calls nested in one another keeps what its
+        # callback function raises with the call that called it, and the callback
+        # function of the outer call runs with that call as the one it keeps what it
+        # raises with again once the nested call has returned
+        outer_call = LibraryCall("solver", n_param)
+        nested_call = LibraryCall("stability check", n_param)
+        outer_failure = ValueError("outer failure")
+        nested_failure = ValueError("nested failure")
+        callers = []
+
+        def nesting_precond(residual, mu, precond_residual):
+            if mu == 1.0:
+                call_from_library(
+                    nested_call,
+                    precond,
+                    vector_ptr,
+                    pointer(c_real(2.0)),
+                    output_ptr,
+                    None,
                 )
-                test_passed = False
-            if np.any(vector != 0.0):
-                print(f" test_callback_interfaces failed: Input of the {name} changed.")
-                test_passed = False
-                vector[:] = 0.0
+                callers.append(calling_call.get())
+                raise outer_failure
+            raise nested_failure
+
+        precond = settings_callback(
+            SolverSettings(), "precond", nesting_precond, precond_interface_type
+        )
+        error = call_from_library(
+            outer_call, precond, vector_ptr, pointer(c_real(1.0)), output_ptr, None
+        )
+        if (
+            error != 1
+            or outer_call.failure is not outer_failure
+            or nested_call.failure is not nested_failure
+            or callers != [outer_call]
+            or calling_call.get() is not None
+        ):
+            print(
+                " test_callback_interfaces failed: Exceptions of an interface called "
+                "by nested calls not kept with the calls that called it."
+            )
+            test_passed = False
 
         # the orbital update interface leaves the Hessian linear transformation unset
         # without an error when the orbital update does not provide one, so that the
@@ -1469,9 +1569,16 @@ class PyInterfaceUnitTests(unittest.TestCase):
         ]:
             library_call = LibraryCall("solver", n_param)
             hess_x_funptr = pointer(hess_x_interface_type())
-            error = UpdateOrbsInterface(
-                lambda kappa, grad, h_diag: (0.0, returned), library_call
-            ).call(vector_ptr, pointer(c_real()), vector_ptr, vector_ptr, hess_x_funptr)
+            error = call_from_library(
+                library_call,
+                UpdateOrbsInterface(lambda kappa, grad, h_diag: (0.0, returned)),
+                vector_ptr,
+                pointer(c_real()),
+                vector_ptr,
+                vector_ptr,
+                hess_x_funptr,
+                None,
+            )
             if error != expected_error:
                 print(
                     f" test_callback_interfaces failed: Error reported wrong for "
@@ -1494,15 +1601,24 @@ class PyInterfaceUnitTests(unittest.TestCase):
         # the Hessian linear transformation an orbital update returns reports an
         # exception it raises as an error and keeps it with the call of the orbital
         # update
+        def raising_hess_x(x, hess_x):
+            raise ValueError("Hessian linear transformation failure")
+
         library_call = LibraryCall("solver", n_param)
         hess_x_funptr = pointer(hess_x_interface_type())
-        UpdateOrbsInterface(
-            lambda kappa, grad, h_diag: (0.0, raising(ValueError)),
+        call_from_library(
             library_call,
-        ).call(vector_ptr, pointer(c_real()), vector_ptr, vector_ptr, hess_x_funptr)
-        if hess_x_funptr[0](vector_ptr, output_ptr, None) != 1 or not isinstance(
-            library_call.failure, ValueError
-        ):
+            UpdateOrbsInterface(lambda kappa, grad, h_diag: (0.0, raising_hess_x)),
+            vector_ptr,
+            pointer(c_real()),
+            vector_ptr,
+            vector_ptr,
+            hess_x_funptr,
+            None,
+        )
+        if call_from_library(
+            library_call, hess_x_funptr[0], vector_ptr, output_ptr, None
+        ) != 1 or not isinstance(library_call.failure, ValueError):
             print(
                 " test_callback_interfaces failed: Exception raised by Hessian linear "
                 "transformation returned by orbital update not reported."
@@ -1512,9 +1628,12 @@ class PyInterfaceUnitTests(unittest.TestCase):
         # the convergence check interface passes on that the optimization has not
         # converged
         converged = c_bool(True)
+        conv_check = settings_callback(
+            SolverSettings(), "conv_check", lambda: False, conv_check_interface_type
+        )
         if (
-            ConvCheckInterface(lambda: False, LibraryCall("solver", n_param)).call(
-                pointer(converged)
+            call_from_library(
+                LibraryCall("solver", n_param), conv_check, pointer(converged), None
             )
             != 0
         ):
@@ -1537,9 +1656,11 @@ class PyInterfaceUnitTests(unittest.TestCase):
             raise next(failures)
 
         library_call = LibraryCall("solver", n_param)
-        logger_interface = LoggerInterface(failing_logger, library_call)
-        logger_interface(b"test", None)
-        logger_interface(b"test", None)
+        logger = settings_callback(
+            SolverSettings(), "logger", failing_logger, logger_interface_type
+        )
+        call_from_library(library_call, logger, b"test", None)
+        call_from_library(library_call, logger, b"test", None)
         if str(library_call.logger_failure) != "first":
             print(
                 " test_callback_interfaces failed: First exception raised by "
@@ -1550,8 +1671,8 @@ class PyInterfaceUnitTests(unittest.TestCase):
         # an exception raised by an interface itself, as for a pointer it can not
         # write the result through, is reported as an error and kept
         library_call = LibraryCall("solver", n_param)
-        if ObjFuncInterface(lambda kappa: 0.0, library_call)(
-            vector_ptr, None, None
+        if call_from_library(
+            library_call, ObjFuncInterface(lambda kappa: 0.0), vector_ptr, None, None
         ) != 1 or not isinstance(library_call.failure, TypeError):
             print(
                 " test_callback_interfaces failed: Exception raised by interface not "
@@ -1559,7 +1680,8 @@ class PyInterfaceUnitTests(unittest.TestCase):
             )
             test_passed = False
 
-        # an interface marks a callback function as innermost while it runs and
+        # an interface marks a callback function as innermost while it runs, with the
+        # call whose library called it as the one it keeps what it raises with, and
         # unmarks it afterwards, also when it raises
         try:
             for error_type, case in [(None, "returns"), (ValueError, "raises")]:
@@ -1568,15 +1690,17 @@ class PyInterfaceUnitTests(unittest.TestCase):
                 marks = []
 
                 def marking(kappa):
-                    marks.append(running_call.get())
+                    marks.append((running_call.get(), calling_call.get()))
                     if error_type is not None:
                         raise error_type("objective function failure")
                     return 0.0
 
-                ObjFuncInterface(marking, library_call)(
-                    vector_ptr, pointer(c_real()), None
-                )
-                if marks != [None] or running_call.get() is not library_call:
+                ObjFuncInterface(marking)(vector_ptr, pointer(c_real()), None)
+                if (
+                    marks != [(None, library_call)]
+                    or running_call.get() is not library_call
+                    or calling_call.get() is not None
+                ):
                     print(
                         " test_callback_interfaces failed: Callback function not "
                         f"marked as innermost while it runs when it {case}."
@@ -1594,7 +1718,14 @@ class PyInterfaceUnitTests(unittest.TestCase):
             raise interruption
 
         library_call = LibraryCall("solver", n_param)
-        LoggerInterface(interrupted_logger, library_call)(b"test", None)
+        call_from_library(
+            library_call,
+            settings_callback(
+                SolverSettings(), "logger", interrupted_logger, logger_interface_type
+            ),
+            b"test",
+            None,
+        )
         if (
             library_call.interruption is not interruption
             or library_call.logger_failure is not None
@@ -1605,9 +1736,20 @@ class PyInterfaceUnitTests(unittest.TestCase):
             )
             test_passed = False
         calls = []
-        logger_result = LoggerInterface(calls.append, library_call)(b"test", None)
-        error = ObjFuncInterface(calls.append, library_call)(
-            vector_ptr, pointer(c_real()), None
+        logger_result = call_from_library(
+            library_call,
+            settings_callback(
+                SolverSettings(), "logger", calls.append, logger_interface_type
+            ),
+            b"test",
+            None,
+        )
+        error = call_from_library(
+            library_call,
+            ObjFuncInterface(calls.append),
+            vector_ptr,
+            pointer(c_real()),
+            None,
         )
         if (
             logger_result is not None
@@ -1625,6 +1767,81 @@ class PyInterfaceUnitTests(unittest.TestCase):
         self.assertTrue(test_passed, "test_callback_interfaces failed")
         print(" test_callback_interfaces PASSED")
 
+    def test_c_buffer(self):
+        """
+        this function tests that an array a C function can read and write in place is
+        handed over itself and every other array as a writeable, C-contiguous float64
+        copy of its values
+        """
+        test_passed = True
+        read_only = np.random.random(n_param)
+        read_only.flags.writeable = False
+
+        for array, in_place, case in [
+            (
+                np.random.random(n_param),
+                True,
+                "a writeable, C-contiguous float64 array",
+            ),
+            (np.random.random((n_param, 2))[:, 1], False, "a non-contiguous view"),
+            (np.random.random(n_param).astype(np.float32), False, "a float32 array"),
+            (read_only, False, "a read-only array"),
+        ]:
+            buffer = c_buffer(array)
+            if (buffer is array) is not in_place:
+                print(
+                    f" test_c_buffer failed: Array {'not ' if in_place else ''}handed "
+                    f"over itself for {case}."
+                )
+                test_passed = False
+            if not (
+                buffer.dtype == np.float64
+                and buffer.flags.c_contiguous
+                and buffer.flags.writeable
+                and np.allclose(buffer, array)
+            ):
+                print(
+                    f" test_c_buffer failed: Buffer not a writeable, C-contiguous "
+                    f"float64 array of the values for {case}."
+                )
+                test_passed = False
+
+        self.assertTrue(test_passed, "test_c_buffer failed")
+        print(" test_c_buffer PASSED")
+
+    def test_write_back(self):
+        """
+        this function tests that the values a C function wrote into the buffer of an
+        output are written back into an array whose buffer is a copy, also of another
+        kind, and that a read-only array refuses them
+        """
+        test_passed = True
+
+        for array, case in [
+            (np.random.random((n_param, 2))[:, 1], "a non-contiguous view"),
+            (np.random.random(n_param).astype(np.float32), "a float32 array"),
+            (np.random.random(n_param), "an array handed over itself"),
+        ]:
+            buffer = c_buffer(array)
+            buffer[:] = np.arange(n_param)
+            write_back(array, buffer)
+            if not np.allclose(array, np.arange(n_param)):
+                print(f" test_write_back failed: Values not written back for {case}.")
+                test_passed = False
+
+        read_only = np.random.random(n_param)
+        read_only.flags.writeable = False
+        try:
+            write_back(read_only, c_buffer(read_only))
+        except ValueError:
+            pass
+        else:
+            print(" test_write_back failed: Values written into a read-only array.")
+            test_passed = False
+
+        self.assertTrue(test_passed, "test_write_back failed")
+        print(" test_write_back PASSED")
+
     def test_check_struct_sizes(self):
         """
         this function tests that the check of the structure sizes passes for a library
@@ -1632,12 +1849,13 @@ class PyInterfaceUnitTests(unittest.TestCase):
         error for one whose structure differs in size or which exports no sizes
         """
         test_passed = True
-        sizes = {
-            "solver_settings": sizeof(SolverSettings.c_struct),
-            "stability_settings": sizeof(StabilitySettings.c_struct),
-            "solver_state": sizeof(SolverState.c_struct),
-            "stability_state": sizeof(StabilityState.c_struct),
-        }
+        structures = [
+            ("solver_settings", SolverSettings.c_struct),
+            ("stability_settings", StabilitySettings.c_struct),
+            ("solver_state", SolverState.c_struct),
+            ("stability_state", StabilityState.c_struct),
+        ]
+        sizes = {name: sizeof(structure) for name, structure in structures}
 
         def mock_library(sizes):
             """
@@ -1653,7 +1871,7 @@ class PyInterfaceUnitTests(unittest.TestCase):
 
         # the check passes for the sizes of the Python structures
         try:
-            check_struct_sizes(mock_library(sizes))
+            check_struct_sizes(mock_library(sizes), structures)
         except ImportError:
             print(" test_check_struct_sizes failed: Raised for matching sizes.")
             test_passed = False
@@ -1668,7 +1886,7 @@ class PyInterfaceUnitTests(unittest.TestCase):
                 ),
             ]:
                 try:
-                    check_struct_sizes(mock_library(wrong_sizes))
+                    check_struct_sizes(mock_library(wrong_sizes), structures)
                     print(f" test_check_struct_sizes failed: Not raised {case}.")
                     test_passed = False
                 except ImportError:
@@ -1690,12 +1908,257 @@ class PyInterfaceUnitTests(unittest.TestCase):
         test_passed &= self._settings_safeguarded("test_solver_settings", settings)
         test_passed &= self._callbacks_wired("test_solver_settings", SolverSettings)
 
+        # assigning a callable writes the C callback function the settings built for it
+        # into the C settings and reading returns the callable
+        calls = []
+
+        def precond(residual, mu, precond_residual):
+            calls.append(mu)
+
+        settings.precond = precond
+        c_funptr = settings.settings_c.precond
+        if not c_funptr or settings.precond is not precond:
+            print(
+                " test_solver_settings failed: Assigned callback function not set "
+                "correctly."
+            )
+            test_passed = False
+
+        # the C callback function calls the callable with the number of parameters of
+        # the call whatever context it receives, as for a callback function assigned
+        # after a factory wrote its context into the settings
+        vector = np.zeros(n_param)
+        vector_ptr = vector.ctypes.data_as(POINTER(c_real))
+        error = call_from_library(
+            LibraryCall("solver", n_param),
+            precond_interface_type(c_funptr),
+            vector_ptr,
+            pointer(c_real(2.0)),
+            vector_ptr,
+            12345,
+        )
+        if error != 0 or calls != [2.0]:
+            print(
+                " test_solver_settings failed: C callback function does not call the "
+                "assigned callback function."
+            )
+            test_passed = False
+
+        # assigning another callable keeps the C settings
+        settings.precond = lambda residual, mu, precond_residual: None
+        if settings.settings_c.precond != c_funptr:
+            print(
+                " test_solver_settings failed: C settings changed by assigning "
+                "another callback function."
+            )
+            test_passed = False
+
+        # an unset callback function leaves its C function pointer null
+        settings.precond = None
+        if settings.settings_c.precond is not None or settings.precond is not None:
+            print(
+                " test_solver_settings failed: Unset callback function does not "
+                "leave a null function pointer."
+            )
+            test_passed = False
+
+        # a C function wired into the settings or their nested settings is read as a
+        # callable around it, which hands it the arguments, calls it with the context
+        # of the settings it was read from while marking the library as innermost,
+        # passes on its outputs, raises its error and keeps these settings alive
+        settings.settings_c.context = 6789
+        settings.settings_c.stability_settings.context = 4321
+        x = np.random.random(n_param)
+        n_vectors = 2
+        received = []
+        marks = []
+        error_code = 0
+
+        def as_vector(ptr):
+            return np.ctypeslib.as_array(ptr, shape=(n_param,))
+
+        def scale_into(factor):
+            def body(x_ptr, out_ptr):
+                as_vector(out_ptr)[:] = factor * as_vector(x_ptr)
+
+            return body
+
+        def precond_body(residual_ptr, mu_ptr, precond_residual_ptr):
+            as_vector(precond_residual_ptr)[:] = mu_ptr[0] * as_vector(residual_ptr)
+
+        def project_body(vector_ptr):
+            as_vector(vector_ptr)[:] *= 5.0
+
+        def trial_vectors_body(trial_vectors_ptr, n):
+            trial_vectors = np.ctypeslib.as_array(trial_vectors_ptr, shape=(n, n_param))
+            trial_vectors[:] = n
+
+        def conv_check_body(converged_ptr):
+            converged_ptr[0] = True
+
+        def logger_body(message):
+            received.append(string_at(message).decode("utf-8"))
+
+        def project_call(func):
+            vector = x.copy()
+            func(vector)
+            return vector
+
+        def output_call(call, shape=(n_param,)):
+            def read_and_call(func):
+                out = np.zeros(shape)
+                call(func, out)
+                return out
+
+            return read_and_call
+
+        nested = settings.stability_settings
+        cases = [
+            (
+                settings,
+                "precond",
+                precond_body,
+                output_call(lambda func, out: func(x, 3.0, out)),
+                3.0 * x,
+            ),
+            (
+                settings,
+                "project",
+                project_body,
+                project_call,
+                5.0 * x,
+            ),
+            (
+                settings,
+                "get_extra_trial_vectors",
+                trial_vectors_body,
+                output_call(lambda func, out: func(out), (n_vectors, n_param)),
+                np.full((n_vectors, n_param), float(n_vectors)),
+            ),
+            (settings, "conv_check", conv_check_body, lambda func: func(), True),
+            (
+                settings,
+                "stability_hess_x",
+                scale_into(4.0),
+                output_call(lambda func, out: func(x, out)),
+                4.0 * x,
+            ),
+            (settings, "logger", logger_body, lambda func: func("message"), None),
+            (
+                nested,
+                "precond",
+                precond_body,
+                output_call(lambda func, out: func(x, 3.0, out)),
+                3.0 * x,
+            ),
+            (
+                nested,
+                "project",
+                project_body,
+                project_call,
+                5.0 * x,
+            ),
+            (
+                nested,
+                "approx_hess_x",
+                scale_into(6.0),
+                output_call(lambda func, out: func(x, out)),
+                6.0 * x,
+            ),
+            (
+                nested,
+                "get_extra_trial_vectors",
+                trial_vectors_body,
+                output_call(lambda func, out: func(out), (n_vectors, n_param)),
+                np.full((n_vectors, n_param), float(n_vectors)),
+            ),
+            (nested, "conv_check", conv_check_body, lambda func: func(), True),
+            (nested, "logger", logger_body, lambda func: func("message"), None),
+        ]
+        c_functions = []
+        for case_settings, name, body, read_and_call, expected in cases:
+            case = (
+                f"{name} of the "
+                f"{'nested ' if case_settings is nested else ''}settings"
+            )
+            interface_type = case_settings.callback_fields[name][1]
+
+            def c_function(*args, body=body, name=name):
+                received.append((name, args[-1]))
+                marks.append(running_call.get())
+                body(*args[:-1])
+                return None if name == "logger" else error_code
+
+            c_functions.append(interface_type(c_function))
+            setattr(
+                case_settings.settings_c, name, cast(c_functions[-1], c_void_p).value
+            )
+            received.clear()
+            marks.clear()
+            error_code = 0
+            func = getattr(case_settings, name)
+            result = read_and_call(func)
+            if not received or received[0] != (name, case_settings.settings_c.context):
+                print(
+                    f" test_solver_settings failed: C function wired as {case} not "
+                    "called with the context of these settings."
+                )
+                test_passed = False
+            if len(marks) != 1 or not isinstance(marks[0], LibraryCall):
+                print(
+                    f" test_solver_settings failed: Library not marked as innermost "
+                    f"while the C function wired as {case} runs."
+                )
+                test_passed = False
+            if name == "logger":
+                passed_on = received[1:] == ["message"]
+            else:
+                passed_on = np.allclose(result, expected)
+            if not passed_on or func._owner is not case_settings:
+                print(
+                    f" test_solver_settings failed: C function wired as {case} not "
+                    "read correctly."
+                )
+                test_passed = False
+
+            # the error of the C function is raised
+            if name != "logger":
+                error_code = 3
+                try:
+                    read_and_call(func)
+                except RuntimeError:
+                    pass
+                else:
+                    print(
+                        f" test_solver_settings failed: Error of the C function "
+                        f"wired as {case} not raised."
+                    )
+                    test_passed = False
+            setattr(case_settings.settings_c, name, None)
+
         # a keyword given as bytes, as read from a C struct, is stored as well
         settings.subsystem_solver = b"davidson_ah"
         if settings.subsystem_solver != "davidson_ah":
             print(
                 " test_solver_settings failed: Keyword given as bytes not stored "
                 "correctly."
+            )
+            test_passed = False
+
+        # the nested stability check settings do not keep the settings alive, which
+        # are freed without the garbage collector once nothing else refers to them
+        stability_settings = settings.stability_settings
+        settings_ref = weakref.ref(settings)
+        gc.disable()
+        try:
+            del settings, func, cases
+            settings_freed = settings_ref() is None
+        finally:
+            gc.enable()
+        if not settings_freed:
+            print(
+                " test_solver_settings failed: Settings kept alive once only their "
+                "nested stability check settings refer to them."
             )
             test_passed = False
 
@@ -1773,9 +2236,7 @@ class OpenTrustRegionSystemTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        print(50 * "-")
-        print("Running system tests for OpenTrustRegion...")
-        print(50 * "-")
+        print_separator("Running system tests for OpenTrustRegion...")
         test_data = Path(__file__).parent / "test_data"
         if not os.path.isdir(test_data):
             raise RuntimeError(
@@ -1796,27 +2257,19 @@ class CIntegrationTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        print(50 * "-")
-        print("Running integration tests for C interface...")
-        print(50 * "-")
+        print_separator("Running integration tests for C interface...")
         return super().setUpClass()
 
 
-class PyIntegrationTests(unittest.TestCase):
+class Hartmann6DProblem:
     """
-    this class contains integration tests that drive the real library (not the mock
-    library) through the Python interface, with the Hartmann 6D problem as a small
-    workload that exercises every callback, settings field and return value crossing
-    the interface
+    this class provides the Hartmann 6D problem, which it reads from the library, and
+    its function, gradient and Hessian to the integration tests of the Python interface
+    of the core and of the extensions
     """
 
     @classmethod
-    def setUpClass(cls):
-        print(50 * "-")
-        print("Running integration tests for Python interface...")
-        print(50 * "-")
-
-        # read the Hartmann 6D problem from the library
+    def load_hartmann6d(cls):
         def read_array(name, *shape):
             size = int(np.prod(shape))
             array = (c_real * size).in_dll(lib, name)
@@ -1832,8 +2285,6 @@ class PyIntegrationTests(unittest.TestCase):
         cls.minimum1 = read_array("hartmann6d_minimum1", cls.n_param)
         cls.near_minimum = read_array("hartmann6d_near_minimum", cls.n_param)
         cls.saddle_point = read_array("hartmann6d_saddle_point", cls.n_param)
-
-        return super().setUpClass()
 
     # Hartmann 6D primitives shared by the callbacks
 
@@ -1877,6 +2328,21 @@ class PyIntegrationTests(unittest.TestCase):
                 )
                 H[j, i] = H[i, j]
         return H
+
+
+class PyIntegrationTests(Hartmann6DProblem, unittest.TestCase):
+    """
+    this class contains integration tests that drive the real library (not the mock
+    library) through the Python interface, with the Hartmann 6D problem as a small
+    workload that exercises every callback, settings field and return value crossing
+    the interface
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        print_separator("Running integration tests for Python interface...")
+        cls.load_hartmann6d()
+        return super().setUpClass()
 
     # Tests
 
@@ -2012,8 +2478,9 @@ class PyIntegrationTests(unittest.TestCase):
             h_diag[:] = np.diag(state["hess"])
 
             def hess_x(v, hv):
-                # the internal stability check calls this function too, the last time
-                # after all its other Hessian linear transformations
+                # the internal stability check calls this function too when the
+                # settings provide no Hessian linear transformation of the stability
+                # check, and its state then counts the calls before this one
                 state["nested_n_hess_x_seen"] = solver_state.stability_state.n_hess_x
                 hv[:] = state["hess"] @ v
 
@@ -2059,6 +2526,19 @@ class PyIntegrationTests(unittest.TestCase):
 
             return get_extra_trial_vectors
 
+        # the Hessian linear transformation of the internal stability check, which it
+        # uses instead of the one the orbital update returns
+        def stability_hess_x(v, hv):
+            state["called"].add("stability_hess_x")
+            state["nested_n_hess_x_seen"] = solver_state.stability_state.n_hess_x
+            hv[:] = state["hess"] @ v
+
+        # an approximate Hessian linear transformation, which the stability check only
+        # uses for extra trial vectors when no extra trial vector function is provided
+        def approx_hess_x(v, hv):
+            state["called"].add("stability_approx_hess_x")
+            hv[:] = state["hess"] @ v
+
         # convergence check of the internal stability check, which reads the RMS
         # residual of the lowest eigenpair from the nested state, records it and
         # accepts a converged residual
@@ -2074,10 +2554,12 @@ class PyIntegrationTests(unittest.TestCase):
             "get_extra_trial_vectors"
         )
         settings.conv_check = conv_check
+        settings.stability_hess_x = stability_hess_x
         settings.logger = recording_callback("logger")
         settings.stability = True
         settings.stability_settings.precond = recording_precond("stability_precond")
         settings.stability_settings.project = recording_callback("stability_project")
+        settings.stability_settings.approx_hess_x = approx_hess_x
         settings.stability_settings.get_extra_trial_vectors = (
             recording_get_extra_trial_vectors("stability_get_extra_trial_vectors")
         )
@@ -2106,6 +2588,12 @@ class PyIntegrationTests(unittest.TestCase):
             if name not in state["called"]:
                 print(f" test_solver_py failed: {description} was not called.")
                 test_passed = False
+        if "stability_hess_x" not in state["called"]:
+            print(
+                " test_solver_py failed: Hessian linear transformation of the "
+                "stability check was not called by the internal stability check."
+            )
+            test_passed = False
         if solver_state.n_update_orbs <= 0:
             print(" test_solver_py failed: Orbital update counter was not populated.")
             test_passed = False
@@ -2152,6 +2640,38 @@ class PyIntegrationTests(unittest.TestCase):
                     "stability settings was not called by the internal stability check."
                 )
                 test_passed = False
+
+        # solve again without an extra trial vector function of the nested settings,
+        # which the internal stability check does not inherit, so that it reaches the
+        # approximate Hessian linear transformation of the nested settings instead, and
+        # without a Hessian linear transformation of the stability check, so that the
+        # internal stability check calls the one the orbital update returns, which
+        # finds the state of the internal stability check current
+        state["curr"] = self.near_minimum.copy()
+        state["called"].clear()
+        state["nested_n_hess_x_seen"] = None
+        settings.stability_settings.get_extra_trial_vectors = None
+        settings.stability_hess_x = None
+        solver(update_orbs, obj_func, self.n_param, settings, state=solver_state)
+        if (
+            "stability_hess_x" in state["called"]
+            or state["nested_n_hess_x_seen"] is None
+            or state["nested_n_hess_x_seen"]
+            != solver_state.stability_state.n_hess_x - 1
+        ):
+            print(
+                " test_solver_py failed: Hessian linear transformation of the orbital "
+                "update was not called by the internal stability check with its state "
+                "current."
+            )
+            test_passed = False
+        if "stability_approx_hess_x" not in state["called"]:
+            print(
+                " test_solver_py failed: Approximate Hessian linear transformation set "
+                "on the nested stability settings was not called by the internal "
+                "stability check."
+            )
+            test_passed = False
         self.assertTrue(test_passed, "test_solver_py failed")
         print(" test_solver_py PASSED")
 
@@ -2176,6 +2696,12 @@ class PyIntegrationTests(unittest.TestCase):
         def logger(msg):
             called.add("logger")
 
+        # an approximate Hessian linear transformation, which the stability check only
+        # uses for extra trial vectors when no extra trial vector function is provided
+        def approx_hess_x(v, hv):
+            called.add("approx_hess_x")
+            hv[:] = H @ v
+
         # an extra trial vector function that contributes no direction and a
         # convergence check that reads the RMS residual of the lowest eigenpair from the
         # state, records it and accepts a converged residual
@@ -2193,6 +2719,7 @@ class PyIntegrationTests(unittest.TestCase):
         settings = StabilitySettings()
         settings.precond = precond
         settings.project = project
+        settings.approx_hess_x = approx_hess_x
         settings.get_extra_trial_vectors = get_extra_trial_vectors
         settings.conv_check = conv_check
         settings.logger = logger
@@ -2270,8 +2797,12 @@ class PyIntegrationTests(unittest.TestCase):
             test_passed = False
 
         # also exercise the call without a direction at the minimum, where the
-        # stability flag differs from the False the wrapper starts from, with the
-        # state, which the convergence check reads
+        # stability flag differs from the False the wrapper starts from, without extra
+        # trial vector function so that the extra trial vectors are taken from the
+        # approximate Hessian linear transformation, with the state, which the
+        # convergence check reads
+        settings.get_extra_trial_vectors = None
+        called.discard("approx_hess_x")
         stable = stability_check(
             h_diag, hess_x, self.n_param, settings, state=stability_state
         )
@@ -2281,12 +2812,21 @@ class PyIntegrationTests(unittest.TestCase):
                 "stability of minimum when not passing direction."
             )
             test_passed = False
+        if "approx_hess_x" not in called:
+            print(
+                " test_stability_check_py failed: Approximate Hessian linear "
+                "transformation was not called without extra trial vector function."
+            )
+            test_passed = False
 
         # at a saddle, the stability flag and the sign of the lowest eigenvalue have
         # to differ from the ones returned at the minimum and the returned direction
-        # has to be a normalized direction of negative curvature
+        # has to be a normalized direction of negative curvature, with the extra trial
+        # vector function again, so that the extra trial vectors are not taken from the
+        # approximate Hessian linear transformation, which is exact here
         H = self._hess(self.saddle_point)
         h_diag = np.diag(H).copy()
+        settings.get_extra_trial_vectors = get_extra_trial_vectors
         stable = stability_check(
             h_diag, hess_x, self.n_param, settings, kappa=kappa, state=stability_state
         )

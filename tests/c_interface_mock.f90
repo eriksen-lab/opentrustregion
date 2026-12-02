@@ -42,11 +42,11 @@ contains
         !
         use c_interface, only: solver_settings_type_c, solver_state_type_c, &
                                logger_c_type, obj_func_c_type
-        use test_reference, only: check_update_orbs_c_funptr, check_obj_func_c_funptr, &
-                                  check_precond_c_funptr, check_project_c_funptr, &
-                                  check_get_extra_trial_vectors_c_funptr, &
-                                  check_conv_check_c_funptr, &
-                                  get_reference_solver_state_values, operator(/=)
+        use test_reference, only: &
+            check_update_orbs_c_funptr, check_obj_func_c_funptr, &
+            check_hess_x_c_funptr, check_precond_c_funptr, check_project_c_funptr, &
+            check_get_extra_trial_vectors_c_funptr, check_conv_check_c_funptr, &
+            get_reference_solver_state_values, operator(/=)
 
         type(c_funptr), intent(in), value :: update_orbs_c_funptr, obj_func_c_funptr
         integer(c_ip), intent(in), value :: n_param_c
@@ -119,6 +119,12 @@ contains
                 settings_c%conv_check, "solver_py_interface", " by given "// &
                 "convergence check function", context)) test_solver_interface = .false.
 
+            ! test passed stability check Hessian linear transformation function
+            if (.not. check_hess_x_c_funptr( &
+                settings_c%stability_hess_x, "solver_py_interface", &
+                " by given stability check Hessian linear transformation function", &
+                context)) test_solver_interface = .false.
+
             ! get Fortran pointer to passed logging function and call it
             message = "test"//c_null_char
             call c_f_procpointer(cptr=settings_c%logger, fptr=logger_funptr)
@@ -133,6 +139,10 @@ contains
                 settings_c%stability_settings%project, "solver_py_interface", &
                 " by projection function of nested settings", context)) &
                 test_solver_interface = .false.
+            if (.not. check_hess_x_c_funptr( &
+                settings_c%stability_settings%approx_hess_x, "solver_py_interface", &
+                " by approximate Hessian linear transformation function of nested "// &
+                "settings", context)) test_solver_interface = .false.
             if (.not. check_get_extra_trial_vectors_c_funptr( &
                 settings_c%stability_settings%get_extra_trial_vectors, &
                 "solver_py_interface", " by extra trial vector function of nested "// &
@@ -249,6 +259,12 @@ contains
                 settings_c%project, "stability_check_py_interface", &
                 " by given projection function", context)) &
                 test_stability_check_interface = .false.
+
+            ! test passed approximate Hessian linear transformation function
+            if (.not. check_hess_x_c_funptr( &
+                settings_c%approx_hess_x, "stability_check_py_interface", &
+                " by given approximate Hessian linear transformation function", &
+                context)) test_stability_check_interface = .false.
 
             ! test passed extra trial vector function
             if (.not. check_get_extra_trial_vectors_c_funptr( &

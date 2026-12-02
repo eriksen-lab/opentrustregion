@@ -32,7 +32,7 @@ module opentrustregion_core
         error_gram_schmidt_lin_dep = 51, error_obj_func = 1100, &
         error_update_orbs = 1200, error_hess_x = 1300, error_precond = 1400, &
         error_conv_check = 1500, error_project = 1600, &
-        error_get_extra_trial_vectors = 1700
+        error_get_extra_trial_vectors = 1700, error_approx_hess_x = 1900
 
     ! define useful parameters
     real(rp), parameter :: numerical_zero = 1e-14_rp, precond_floor = 1e-10_rp, &
@@ -73,6 +73,9 @@ module opentrustregion_core
             "avoided by enabling the gradient perturbation grad_noise. The "// &
             "algorithm will continue by moving along eigenvector direction "// &
             "corresponding to negative eigenvalue.", &
+        reached_saddle_point_stability_hess_x_warning_msg = &
+            "Reached saddle point. The algorithm will continue by moving along "// &
+            "eigenvector direction corresponding to negative eigenvalue.", &
         unconfirmed_negative_curvature_warning_msg = &
             "Cost function does not decrease along eigenvector direction "// &
             "corresponding to negative eigenvalue up to floating point precision, "// &
@@ -87,6 +90,9 @@ module opentrustregion_core
             "normalized real vectors of its invariant subspace are returned "// &
             "instead of eigenvectors. This is purely an artifact of using an "// &
             "asymmetric Hessian.", &
+        approx_hess_trial_vectors_warning_msg = &
+            "Approximate Hessian eigenvectors for the initial trial space did not "// &
+            "fully converge. The resulting trial vectors are still used.", &
         lin_dep_trial_vector_warning_msg = &
             "Extra trial vector is linearly dependent and is being removed.", &
         minres_max_iter_warning_msg = "MINRES: The iteration limit was reached. "// &
@@ -101,10 +107,11 @@ module opentrustregion_core
                                           "parameters.", &
         project_warning_msg = &
             "Custom projection is provided. To optimize performance, OTR assumes "// &
-            "that all other provided routines (update_orbs, hess_x, precond) are "// &
-            "already projected onto the relevant orbital rotation subspace. If "// &
-            "these routines are not self-projecting, redundant rotations may "// &
-            "contaminate the trial space and cause convergence issues."
+            "that all other provided routines (update_orbs, hess_x, precond, "// &
+            "stability_hess_x, approx_hess_x) are already projected onto the "// &
+            "relevant orbital rotation subspace. If these routines are not "// &
+            "self-projecting, redundant rotations may contaminate the trial space "// &
+            "and cause convergence issues."
 
     ! state of the stability check, which the stability check keeps current in the
     ! record it is given
@@ -253,16 +260,19 @@ module opentrustregion_core
         integer(ip) :: n_random_trial_vectors = -1, n_iter = 100, &
                        jacobi_davidson_start = 50
         character(len=kw_len) :: diag_solver = "davidson"
+        procedure(hess_x_type), pointer, nopass :: approx_hess_x => null()
     end type
 
     type, extends(settings_type) :: solver_settings_type
-        logical :: stability = .false., line_search = .false., grad_noise = .true.
+        logical :: stability = .false., line_search = .false., refresh_hess = .false., &
+                   grad_noise = .true.
         real(rp) :: conv_tol = 1e-5_rp, start_trust_radius = 0.4_rp, &
                     global_red_factor = 1e-3_rp, local_red_factor = 1e-4_rp
         integer(ip) :: n_random_trial_vectors = 0, n_macro = 150, n_micro = 50, &
                        jacobi_davidson_start = 30
         character(len=kw_len) :: subsystem_solver = "davidson_ls"
         type(stability_settings_type) :: stability_settings = stability_settings_type()
+        procedure(hess_x_type), pointer, nopass :: stability_hess_x => null()
     contains
         procedure :: print_results
     end type
@@ -284,7 +294,7 @@ contains
         procedure(obj_func_type), intent(in), pointer :: obj_func
         integer(ip), intent(in) :: n_param
         integer(ip), intent(out) :: error
-        type(solver_settings_type), intent(in), optional :: settings
+        class(solver_settings_type), intent(in), optional :: settings
         type(solver_state_type), intent(out), target, optional :: state
 
         real(rp) :: func, grad_norm, grad_rms, mu, n_kappa, kappa_norm, last_grad_norm
@@ -659,8 +669,9 @@ contains
                                       kappa, kappa_norm, error)
         !
         ! this subroutine performs the stability check at a stationary point with the
-        ! nested stability check settings and, if the stationary point is unstable,
-        ! returns the step along the unstable mode
+        ! nested stability check settings, with the separate Hessian linear
+        ! transformation for the stability check if one is provided, and, if the
+        ! stationary point is unstable, returns the step along the unstable mode
         !
         real(rp), intent(in) :: func, grad(:), grad_rms, h_diag(:)
         procedure(obj_func_type), intent(in), pointer :: obj_func
@@ -672,12 +683,21 @@ contains
         real(rp), intent(out) :: kappa(:), kappa_norm
         integer(ip), intent(out) :: error
 
+        procedure(hess_x_type), pointer :: stability_hess_x_funptr
+
         ! initialize error flag
         error = 0
 
+        ! use the separate Hessian for the check if one is provided
+        if (associated(settings%stability_hess_x)) then
+            stability_hess_x_funptr => settings%stability_hess_x
+        else
+            stability_hess_x_funptr => hess_x_funptr
+        end if
+
         ! perform stability check and add its Hessian linear transformations to the
         ! solver's
-        call stability_check(h_diag, hess_x_funptr, stable, error, &
+        call stability_check(h_diag, stability_hess_x_funptr, stable, error, &
                              settings%stability_settings, state=state%stability_state, &
                              kappa=kappa)
         state%n_hess_x = state%n_hess_x + state%stability_state%n_hess_x
@@ -699,6 +719,9 @@ contains
         ! perturbed
         if (imacro == 1) then
             call settings%log(started_at_saddle_point_warning_msg, verbosity_warning)
+        else if (associated(settings%stability_hess_x)) then
+            call settings%log(reached_saddle_point_stability_hess_x_warning_msg, &
+                              verbosity_warning)
         else if (settings%grad_noise) then
             call settings%log(reached_saddle_point_warning_msg, verbosity_warning)
         else
@@ -2176,8 +2199,13 @@ contains
         type(stability_settings_type), intent(in) :: settings
         integer(ip), intent(out) :: error
 
+        real(rp), parameter :: approx_hess_trial_conv = 1e-5_rp
+        integer(ip), parameter :: approx_hess_trial_extra = 3, &
+                                  approx_hess_trial_max_iter = 100
         integer(ip) :: n_param, n_total, n_extra, i
-        real(rp), allocatable :: leading_block(:, :)
+        real(rp), allocatable :: start_space(:, :), eigvals(:), leading_block(:, :)
+        logical :: converged
+        type(stability_state_type) :: approx_hess_state
 
         ! initialize error flag
         error = 0
@@ -2195,6 +2223,51 @@ contains
                 ! extra trial vectors supplied by the caller take precedence
                 call invoke_get_extra_trial_vectors(leading_block, settings, error)
                 if (error /= 0) return
+            ! check if approximate Hessian is supplied
+            else if (associated(settings%approx_hess_x)) then
+                ! extract the lowest approximate Hessian eigenvectors starting from a
+                ! random space slightly larger than the requested block since the
+                ! lowest eigenvectors emerge more reliably when a few extra directions
+                ! are carried along, at most the full space, in which the eigenpairs
+                ! are exact, and never smaller than the block, whose eigenpairs would
+                ! otherwise not all be determined
+                allocate(start_space(n_param, min(n_extra + approx_hess_trial_extra, &
+                                                  n_param)), eigvals(n_extra))
+                call generate_random_trial_vectors( &
+                    start_space, size(start_space, 2, kind=ip), settings, error)
+                call add_error_origin(error, error_stability_check, settings)
+                if (error /= 0) return
+
+                ! a projection whose range holds fewer directions than the block leaves
+                ! the start space only these, which then bound the block, since the
+                ! Davidson procedure determines no more eigenvectors than its space
+                ! holds
+                if (size(start_space, 2) < n_extra) then
+                    n_extra = size(start_space, 2, kind=ip)
+                    leading_block = leading_block(:, :n_extra)
+                end if
+
+                ! the warm start keeps a state of its own, so that its iterations stay
+                ! out of the state of the stability check and its approximate Hessian
+                ! linear transformations, which are cheap relative to the exact ones,
+                ! are not counted
+                call block_davidson( &
+                    settings%approx_hess_x, h_diag, start_space, .false., n_extra, &
+                    approx_hess_trial_max_iter, eigvals, leading_block, converged, &
+                    settings, approx_hess_state, error, res_tol=approx_hess_trial_conv)
+
+                ! the Davidson procedure reports a failing linear transformation with
+                ! the origin of the Hessian linear transformation, which here is the
+                ! approximate one
+                if (error > error_hess_x .and. error < error_hess_x + 100) &
+                    error = error - error_hess_x + error_approx_hess_x
+                call add_error_origin(error, error_stability_check, settings)
+                if (error /= 0) return
+
+                ! trial vectors remain usable even if the block did not fully converge
+                if (.not. converged) call settings%log( &
+                    approx_hess_trial_vectors_warning_msg, verbosity_warning)
+                deallocate(start_space, eigvals)
             else
                 ! unit vectors along the lowest Hessian diagonal elements
                 call lowest_h_diag_unit_vectors(h_diag, .false., leading_block)
@@ -2384,6 +2457,21 @@ contains
 
     end subroutine gram_schmidt
 
+    function level_shifted_divisors(eigvals, mu) result(divisors)
+        !
+        ! this function returns the divisors of a level-shifted preconditioner: the
+        ! diagonal or the eigenvalues of a Hessian shifted by the level shift, with
+        ! divisors vanishing in magnitude replaced by a small floor
+        !
+        real(rp), intent(in) :: eigvals(:), mu
+        real(rp) :: divisors(size(eigvals))
+
+        ! shift the eigenvalues and floor vanishing divisors
+        divisors = eigvals - mu
+        where (abs(divisors) < precond_floor) divisors = precond_floor
+
+    end function level_shifted_divisors
+
     subroutine level_shifted_diag_precond(vector, mu, h_diag, precond_vector, &
                                           settings, error)
         !
@@ -2403,11 +2491,7 @@ contains
             if (error /= 0) return
         ! construct level-shifted preconditioner
         else
-            precond_vector = h_diag - mu
-            where (abs(precond_vector) < precond_floor)
-                precond_vector = precond_floor
-            end where
-            precond_vector = vector / precond_vector
+            precond_vector = vector / level_shifted_divisors(h_diag, mu)
 
             ! ensure basis vector stays in subspace
             if (associated(settings%project)) then
@@ -2853,6 +2937,24 @@ contains
 
     end subroutine print_results
 
+    subroutine warn_uninitialized_settings(settings, message)
+        !
+        ! this subroutine prints the warning that settings were not initialized through
+        ! the logging function of the given settings or on stderr without one,
+        ! regardless of their verbosity, since the default settings which replace
+        ! settings that were not initialized would silence it
+        !
+        class(settings_type), intent(in) :: settings
+        character(len=*), intent(in) :: message
+
+        if (associated(settings%logger)) then
+            call settings%logger(" "//message, settings%context)
+        else
+            write(stderr, '(A)') " "//message
+        end if
+
+    end subroutine warn_uninitialized_settings
+
     subroutine print_message(self, message, level, error)
         !
         ! this subroutine performs logging
@@ -3202,6 +3304,20 @@ contains
                      1_ip), micro_converged, settings, state, unresolved_step, error)
             if (error /= 0) return
             if (state%max_precision_reached) exit
+
+            ! the Hessian linear transformation may have changed with the objective
+            ! function evaluation at the rejected point, so rebuild the linear
+            ! transformations of the whole reduced space
+            if (.not. accept_step .and. settings%refresh_hess) then
+                do i = 1, n_trial
+                    call invoke_hess_x(hess_x_funptr, red_space_basis(:, i), &
+                                       h_basis(:, i), settings, state%n_hess_x, error)
+                    if (error /= 0) return
+                end do
+                call dgemm("T", "N", n_trial, n_trial, n_param, 1.0_rp, &
+                           red_space_basis, n_param, h_basis, n_param, 0.0_rp, &
+                           red_space_hess, n_trial)
+            end if
         end do
 
         ! deallocate quantities from microiterations
@@ -3586,27 +3702,26 @@ contains
         ! this subroutine resolves the defaults that depend on other settings: the
         ! nested stability check settings inherit the solver's preconditioning,
         ! projection and logging functions and its host context unless they provide
-        ! their own, its verbosity if higher and a non-symmetric Hessian, stop as soon
-        ! as an instability is certain for a symmetric Hessian unless they provide a
-        ! convergence check and use a single random trial vector unless their number
-        ! is set
+        ! their own, its verbosity if higher and a non-symmetric Hessian unless they
+        ! diagonalize a Hessian of their own, stop as soon as an instability is certain
+        ! for a symmetric Hessian unless they provide a convergence check and use a
+        ! single random trial vector unless their number is set
         !
         type(solver_settings_type), intent(inout) :: settings
 
         ! let the nested stability check settings inherit preconditioning, projection
         ! and logging functions and the host context if they provide none of their own
-        associate (nested => settings%stability_settings)
-            if (.not. associated(nested%precond)) nested%precond => settings%precond
-            if (.not. associated(nested%project)) nested%project => settings%project
-            if (.not. associated(nested%logger)) nested%logger => settings%logger
-            if (.not. associated(nested%context)) nested%context => settings%context
+        call inherit_solver_callbacks(settings)
 
+        associate (nested => settings%stability_settings)
             ! inherit the solver's verbosity if higher
             nested%verbose = max(nested%verbose, settings%verbose)
 
             ! treat the Hessian as non-symmetric if the solver does, since the internal
-            ! stability check diagonalizes the solver's Hessian
-            nested%hess_symm = nested%hess_symm .and. settings%hess_symm
+            ! stability check diagonalizes the solver's Hessian unless it has a Hessian
+            ! of its own
+            if (.not. associated(settings%stability_hess_x)) &
+                nested%hess_symm = nested%hess_symm .and. settings%hess_symm
 
             ! stop the check as soon as an instability is certain for a symmetric
             ! Hessian unless a convergence check is provided, and use a single random
@@ -3617,6 +3732,23 @@ contains
         end associate
 
     end subroutine init_defaults
+
+    subroutine inherit_solver_callbacks(settings)
+        !
+        ! this subroutine lets the nested stability check settings of solver settings
+        ! inherit the solver's preconditioning, projection and logging functions and
+        ! its host context where they provide none of their own
+        !
+        type(solver_settings_type), intent(inout) :: settings
+
+        associate (nested => settings%stability_settings)
+            if (.not. associated(nested%precond)) nested%precond => settings%precond
+            if (.not. associated(nested%project)) nested%project => settings%project
+            if (.not. associated(nested%logger)) nested%logger => settings%logger
+            if (.not. associated(nested%context)) nested%context => settings%context
+        end associate
+
+    end subroutine inherit_solver_callbacks
 
     subroutine solver_sanity_check(settings, n_param, error)
         !
@@ -4197,8 +4329,8 @@ module opentrustregion
         error_solver_max_iter, error_stability_check, error_stability_check_max_iter, &
         error_obj_func, error_update_orbs, error_hess_x, error_precond, &
         error_conv_check, error_project, error_get_extra_trial_vectors, &
-        verbosity_silent, verbosity_error, verbosity_warning, verbosity_info, &
-        verbosity_debug
+        error_approx_hess_x, verbosity_silent, verbosity_error, verbosity_warning, &
+        verbosity_info, verbosity_debug
 
     implicit none
 
