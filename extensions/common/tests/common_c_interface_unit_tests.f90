@@ -51,7 +51,7 @@ contains
         real(c_rp), intent(in), target :: dm_ao(*)
         real(c_rp), intent(out) :: energy
         real(c_rp), intent(out), optional :: fock(*)
-        type(c_funptr), intent(out), optional :: get_response_c_funptr
+        type(c_funptr), intent(inout), optional :: get_response_c_funptr
         type(c_ptr), intent(in), value :: context_c
         integer(c_ip) :: error
 
@@ -84,7 +84,7 @@ contains
         real(c_rp), intent(in), target :: dm_ao(*)
         real(c_rp), intent(out) :: energy
         real(c_rp), intent(out), optional :: fock(*)
-        type(c_funptr), intent(out), optional :: get_response_c_funptr
+        type(c_funptr), intent(inout), optional :: get_response_c_funptr
         type(c_ptr), intent(in), value :: context_c
         integer(c_ip) :: error
 
@@ -114,7 +114,7 @@ contains
         real(c_rp), intent(in), target :: dm_ao(*)
         real(c_rp), intent(out) :: energy
         real(c_rp), intent(out), optional :: fock(*)
-        type(c_funptr), intent(out), optional :: get_response_c_funptr
+        type(c_funptr), intent(inout), optional :: get_response_c_funptr
         type(c_ptr), intent(in), value :: context_c
         integer(c_ip) :: error
 

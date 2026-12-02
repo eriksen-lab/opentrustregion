@@ -610,8 +610,9 @@ contains
                                                error, context)
         !
         ! this subroutine is a mock density matrix evaluating function for the
-        ! closed-shell case which returns the energy and a Fock matrix but leaves a
-        ! requested response function as it is, as a host that forgets to set it does
+        ! closed-shell case which returns the energy and a Fock matrix but a requested
+        ! response function disassociated, as the wrapper of a C or Python host that
+        ! provides none does
         !
         use otr_common, only: get_response_cs_type
 
@@ -626,6 +627,7 @@ contains
         error = 0
         energy = sum(dm)
         if (present(fock)) fock = mock_factor(mock_fock_factor) * dm
+        if (present(get_response_funptr)) get_response_funptr => null()
 
     end subroutine mock_evaluate_dm_no_response_cs
 
@@ -633,8 +635,9 @@ contains
                                                error, context)
         !
         ! this subroutine is a mock density matrix evaluating function for the
-        ! open-shell case which returns the energy and a Fock matrix but leaves a
-        ! requested response function as it is, as a host that forgets to set it does
+        ! open-shell case which returns the energy and a Fock matrix but a requested
+        ! response function disassociated, as the wrapper of a C or Python host that
+        ! provides none does
         !
         use otr_common, only: get_response_os_type
 
@@ -649,6 +652,7 @@ contains
         error = 0
         energy = sum(dm)
         if (present(fock)) fock = mock_factor(mock_fock_factor) * dm
+        if (present(get_response_funptr)) get_response_funptr => null()
 
     end subroutine mock_evaluate_dm_no_response_os
 

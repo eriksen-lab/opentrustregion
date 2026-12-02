@@ -212,7 +212,7 @@ module otr_common
     abstract interface
         subroutine evaluate_dm_cs_type(dm, energy, fock, get_response_funptr, error, &
                                        context)
-            import :: rp, ip
+            import :: rp, ip, get_response_cs_type
 
             real(rp), intent(in), target, contiguous :: dm(:, :)
             real(rp), intent(out) :: energy
@@ -227,7 +227,7 @@ module otr_common
     abstract interface
         subroutine evaluate_dm_os_type(dm, energy, fock, get_response_funptr, error, &
                                        context)
-            import :: rp, ip
+            import :: rp, ip, get_response_os_type
 
             real(rp), intent(in), target :: dm(:, :, :)
             real(rp), intent(out) :: energy
@@ -688,9 +688,7 @@ contains
         procedure(get_response_cs_type), intent(out), optional, pointer :: &
             get_response_funptr
 
-        ! call the density matrix evaluating function with a disassociated response
-        ! function, so that a function which does not provide a requested one is caught
-        if (present(get_response_funptr)) get_response_funptr => null()
+        ! call the density matrix evaluating function
         call evaluate_dm(dm, energy, fock, get_response_funptr, error, settings%context)
         call add_error_origin(error, error_evaluate_dm, settings)
         if (error /= 0) return
@@ -746,9 +744,7 @@ contains
         procedure(get_response_os_type), intent(out), optional, pointer :: &
             get_response_funptr
 
-        ! call the density matrix evaluating function with a disassociated response
-        ! function, so that a function which does not provide a requested one is caught
-        if (present(get_response_funptr)) get_response_funptr => null()
+        ! call the density matrix evaluating function
         call evaluate_dm(dm, energy, fock, get_response_funptr, error, settings%context)
         call add_error_origin(error, error_evaluate_dm, settings)
         if (error /= 0) return

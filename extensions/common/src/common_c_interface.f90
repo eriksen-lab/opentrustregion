@@ -23,7 +23,9 @@ module otr_common_c_interface
     implicit none
 
     ! C-interoperable interfaces for the density matrix evaluating functions and the
-    ! response functions they return, which the orbital bases share
+    ! response functions they return, which the orbital bases share; the response C
+    ! function is intent(inout), since the wrappers pass it as a null pointer, which a
+    ! C function that provides none leaves
     abstract interface
         function evaluate_dm_c_type(dm_ao_c, energy_c, fock_c, get_response_c_funptr, &
                                     context_c) result(error_c) bind(C)
@@ -32,7 +34,7 @@ module otr_common_c_interface
             real(c_rp), intent(in), target :: dm_ao_c(*)
             real(c_rp), intent(out) :: energy_c
             real(c_rp), intent(out), optional :: fock_c(*)
-            type(c_funptr), intent(out), optional :: get_response_c_funptr
+            type(c_funptr), intent(inout), optional :: get_response_c_funptr
             type(c_ptr), intent(in), value :: context_c
             integer(c_ip) :: error_c
         end function evaluate_dm_c_type
