@@ -45,6 +45,31 @@ message(STATUS "Showing option BUILD_SHARED_LIBS: ${BUILD_SHARED_LIBS}")
 option(${otr}_ENABLE_XHOST "Optimize for current machine's instruction set" OFF)
 message(STATUS "Showing option ${otr}_ENABLE_XHOST: ${${otr}_ENABLE_XHOST}")
 
+# optional extension modules, all off by default
+option(ENABLE_MO "Include molecular orbital extension in OpenTrustRegion" OFF)
+option(ENABLE_OAO "Include orthogonal AO extension in OpenTrustRegion" OFF)
+option(ENABLE_DENSITY_QN "Include density quasi-Newton extension in OpenTrustRegion" OFF)
+# density quasi-Newton works on the objects of both orbital bases, which it switches on
+# for this configuration only, so that they are off again once it is switched off
+if(ENABLE_DENSITY_QN AND NOT ENABLE_MO)
+    message(STATUS "Including molecular orbital extension module as a dependency for density quasi-Newton")
+    set(ENABLE_MO ON)
+endif()
+if(ENABLE_DENSITY_QN AND NOT ENABLE_OAO)
+    message(STATUS "Including orthogonal AO extension module as a dependency for density quasi-Newton")
+    set(ENABLE_OAO ON)
+endif()
+message(STATUS "Showing option ENABLE_MO: ${ENABLE_MO}")
+message(STATUS "Showing option ENABLE_OAO: ${ENABLE_OAO}")
+message(STATUS "Showing option ENABLE_DENSITY_QN: ${ENABLE_DENSITY_QN}")
+
+# every extension builds on the code the extensions share
+if(ENABLE_MO OR ENABLE_OAO OR ENABLE_DENSITY_QN)
+    set(ANY_EXTENSION_ENABLED ON)
+else()
+    set(ANY_EXTENSION_ENABLED OFF)
+endif()
+
 # ====  Build  ==================================================================
 
 # default build type of a top-level build, a parent project that adds this one as a
@@ -184,12 +209,18 @@ if(BLA_SIZEOF_INTEGER EQUAL 8)
             add_compile_definitions("dnrm2=dnrm2_64")
             add_compile_definitions("dgemv=dgemv_64")
             add_compile_definitions("dgemm=dgemm_64")
+            add_compile_definitions("dsymm=dsymm_64")
+            add_compile_definitions("dtrsm=dtrsm_64")
+            add_compile_definitions("dsyrk=dsyrk_64")
         endif()
         if(LAPACK_64)
             add_compile_definitions("dsyev=dsyev_64")
+            add_compile_definitions("dsyevd=dsyevd_64")
             add_compile_definitions("dgeev=dgeev_64")
             add_compile_definitions("dgelss=dgelss_64")
+            add_compile_definitions("dgesdd=dgesdd_64")
             add_compile_definitions("dgesv=dgesv_64")
+            add_compile_definitions("dpstrf=dpstrf_64")
             add_compile_definitions("zheev=zheev_64")
         endif()
     else()
@@ -200,8 +231,52 @@ else()
     set(LIB_SUFFIX "32")
 endif()
 
-# define source files
+# define base source files
 set(OPENTRUSTREGION_SOURCES src/opentrustregion.f90 src/c_interface.f90)
+
+# base include directories
+set(OPENTRUSTREGION_INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/include)
+
+# conditionally add extension files, the code the extensions share once
+if(ANY_EXTENSION_ENABLED)
+    list(APPEND OPENTRUSTREGION_SOURCES
+        extensions/common/src/common.f90
+        extensions/common/src/common_c_interface.f90
+    )
+    list(APPEND OPENTRUSTREGION_INCLUDE_DIRS
+        ${CMAKE_CURRENT_SOURCE_DIR}/extensions/common/include
+    )
+endif()
+if(ENABLE_MO)
+    message(STATUS "Including molecular orbitals in OpenTrustRegion")
+    list(APPEND OPENTRUSTREGION_SOURCES
+        extensions/mo/src/mo.f90
+        extensions/mo/src/mo_c_interface.f90
+    )
+    list(APPEND OPENTRUSTREGION_INCLUDE_DIRS
+        ${CMAKE_CURRENT_SOURCE_DIR}/extensions/mo/include
+    )
+endif()
+if(ENABLE_OAO)
+    message(STATUS "Including orthogonal AO in OpenTrustRegion")
+    list(APPEND OPENTRUSTREGION_SOURCES
+        extensions/oao/src/oao.f90
+        extensions/oao/src/oao_c_interface.f90
+    )
+    list(APPEND OPENTRUSTREGION_INCLUDE_DIRS
+        ${CMAKE_CURRENT_SOURCE_DIR}/extensions/oao/include
+    )
+endif()
+if(ENABLE_DENSITY_QN)
+    message(STATUS "Including density quasi-Newton in OpenTrustRegion")
+    list(APPEND OPENTRUSTREGION_SOURCES
+        extensions/density_qn/src/density_qn.f90
+        extensions/density_qn/src/density_qn_c_interface.f90
+    )
+    list(APPEND OPENTRUSTREGION_INCLUDE_DIRS
+        ${CMAKE_CURRENT_SOURCE_DIR}/extensions/density_qn/include
+    )
+endif()
 
 # add library
 add_library(opentrustregion ${OPENTRUSTREGION_SOURCES})
@@ -267,7 +342,7 @@ set(module_dir ${CMAKE_CURRENT_BINARY_DIR}/modules)
 set(module_install_dir ${CMAKE_INSTALL_INCLUDEDIR}/opentrustregion_${LIB_SUFFIX})
 set_target_properties(opentrustregion PROPERTIES Fortran_MODULE_DIRECTORY ${module_dir})
 target_include_directories(opentrustregion PUBLIC
-                           $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+                           "$<BUILD_INTERFACE:${OPENTRUSTREGION_INCLUDE_DIRS}>"
                            $<BUILD_INTERFACE:${module_dir}>
                            $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
                            $<INSTALL_INTERFACE:${module_install_dir}>
@@ -285,6 +360,48 @@ if (${otr}_BUILD_TESTING AND NOT ${otr}_HOST_PROVIDES_BLAS)
         tests/c_interface_mock.f90
         tests/opentrustregion_system_tests.f90
         tests/c_integration_tests.c)
+
+    # conditionally add extension tests, those of the code the extensions share once
+    if(ANY_EXTENSION_ENABLED)
+        list(APPEND OPENTRUSTREGION_TESTS
+            extensions/common/tests/common_mock.f90
+            extensions/common/tests/common_test_reference.f90
+            extensions/common/tests/common_unit_tests.f90
+            extensions/common/tests/common_c_interface_unit_tests.f90
+            extensions/common/tests/common_c_interface_mock.f90
+            extensions/common/tests/common_c_integration_tests.c
+        )
+    endif()
+    if(ENABLE_MO)
+        list(APPEND OPENTRUSTREGION_TESTS
+            extensions/mo/tests/mo_test_reference.f90
+            extensions/mo/tests/mo_unit_tests.f90
+            extensions/mo/tests/mo_c_interface_unit_tests.f90
+            extensions/mo/tests/mo_mock.f90
+            extensions/mo/tests/mo_c_interface_mock.f90
+            extensions/mo/tests/mo_c_integration_tests.c
+        )
+    endif()
+    if(ENABLE_OAO)
+        list(APPEND OPENTRUSTREGION_TESTS
+            extensions/oao/tests/oao_test_reference.f90
+            extensions/oao/tests/oao_unit_tests.f90
+            extensions/oao/tests/oao_c_interface_unit_tests.f90
+            extensions/oao/tests/oao_mock.f90
+            extensions/oao/tests/oao_c_interface_mock.f90
+            extensions/oao/tests/oao_c_integration_tests.c
+        )
+    endif()
+    if(ENABLE_DENSITY_QN)
+        list(APPEND OPENTRUSTREGION_TESTS
+            extensions/density_qn/tests/density_qn_test_reference.f90
+            extensions/density_qn/tests/density_qn_unit_tests.f90
+            extensions/density_qn/tests/density_qn_c_interface_unit_tests.f90
+            extensions/density_qn/tests/density_qn_mock.f90
+            extensions/density_qn/tests/density_qn_c_interface_mock.f90
+            extensions/density_qn/tests/density_qn_c_integration_tests.c
+        )
+    endif()
 
     # create shared test library which is then called from Python for testing
     add_library(otrtestsuite SHARED ${OPENTRUSTREGION_TESTS}
@@ -358,6 +475,30 @@ install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/include/
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
         COMPONENT ${runtime_component}
 )
+if(ANY_EXTENSION_ENABLED)
+    install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/extensions/common/include/
+            DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+            COMPONENT ${runtime_component}
+    )
+endif()
+if(ENABLE_MO)
+    install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/extensions/mo/include/
+            DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+            COMPONENT ${runtime_component}
+    )
+endif()
+if(ENABLE_OAO)
+    install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/extensions/oao/include/
+            DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+            COMPONENT ${runtime_component}
+    )
+endif()
+if(ENABLE_DENSITY_QN)
+    install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/extensions/density_qn/include/
+            DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+            COMPONENT ${runtime_component}
+    )
+endif()
 
 # install Fortran modules
 install(DIRECTORY ${module_dir}/

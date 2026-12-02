@@ -50,10 +50,15 @@ wheel.packages = ["pyopentrustregion"]
 install.components = ["python", "python_dlls"]
 
 # pip caches the wheels it builds and may install them on another machine, so they are
-# not optimized for the instruction set of the building machine
+# not optimized for the instruction set of the building machine; pip builds, the
+# published wheels among them, include every extension, which a CMake build only builds
+# when asked to
 [tool.scikit-build.cmake.define]
 BUILD_SHARED_LIBS = "ON"
 OpenTrustRegion_ENABLE_XHOST = "OFF"
+ENABLE_MO = "ON"
+ENABLE_OAO = "ON"
+ENABLE_DENSITY_QN = "ON"
 
 # release wheels ship the solver alone: setting OTR_RELEASE_WHEEL=1 switches the
 # Fortran testsuite off and leaves the Python testsuite and its data out of the wheel
@@ -66,6 +71,8 @@ cmake.define.OpenTrustRegion_BUILD_TESTING = "OFF"
 cmake.define.INTEGER_SIZE = "4"
 wheel.exclude = [
     "pyopentrustregion/testsuite.py",
+    "pyopentrustregion/tests.py",
+    "pyopentrustregion/extensions/*/tests.py",
     "pyopentrustregion/test_data/**",
 ]
 

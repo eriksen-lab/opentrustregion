@@ -68,6 +68,21 @@ jobs:
             scenario: dev-build
             python-version: "3.10"
             integer-size: "32"
+            cmargs: "-DENABLE_DENSITY_QN=ON"
+
+          # testsuite of the core without the extensions, which pip builds include
+          # unless they are switched off, so that the configuration without them is
+          # built and tested
+          - os: linux
+            arch: x86_64
+            compiler: gnu
+            blas: openblas
+            runs-on: ubuntu-latest
+            build-type: test
+            scenario: core only
+            python-version: "3.10"
+            integer-size: "32"
+            cmargs: "-DENABLE_MO=OFF -DENABLE_OAO=OFF -DENABLE_DENSITY_QN=OFF"
 
           # test for cmake installation and find_package consumption under windows with
           # llvm flang and the microsoft c compiler
@@ -80,6 +95,7 @@ jobs:
             scenario: dev-build
             python-version: "3.10"
             integer-size: "32"
+            cmargs: "-DENABLE_DENSITY_QN=ON"
 
           # testsuite on arm processors under linux
           - os: linux
@@ -325,16 +341,21 @@ jobs:
         source venv/bin/activate
         python -m pip install --upgrade pip
 
+    # pip takes the -D options of the matrix, which the cmake build below gets as they
+    # are, as cmake.define settings
+    - name: Convert CMake options for pip
+      run: echo "OTR_CMAKE_DEFINES=$(for a in ${{ matrix.cmargs }}; do printf -- '-C cmake.define.%s ' "${a#-D}"; done)" >> $GITHUB_ENV
+
     # the reference BLAS and Accelerate are selected explicitly, OpenBLAS and MKL are
     # the libraries the autodetection finds; the checkout is named through the shell,
     # since bash would read the backslashes of the windows path as escapes
     - name: Build & Install OpenTrustRegion
       if: ${{ matrix.build-type == 'test' }}
-      run: pip install -C cmake.define.INTEGER_SIZE=${{ matrix.integer-size == '64' && '8' || '4' }} ${{ matrix.blas == 'netlib' && '-C cmake.define.BLA_VENDOR=Generic' || matrix.blas == 'accelerate' && '-C cmake.define.BLA_VENDOR=Apple' || '' }} "$GITHUB_WORKSPACE"
+      run: pip install -C cmake.define.INTEGER_SIZE=${{ matrix.integer-size == '64' && '8' || '4' }} ${{ matrix.blas == 'netlib' && '-C cmake.define.BLA_VENDOR=Generic' || matrix.blas == 'accelerate' && '-C cmake.define.BLA_VENDOR=Apple' || '' }} $OTR_CMAKE_DEFINES "$GITHUB_WORKSPACE"
 
     - name: Build & Install OpenTrustRegion (editable)
       if: ${{ matrix.build-type == 'install' && matrix.scenario == 'editable' }}
-      run: pip install -e ${{github.workspace}}
+      run: pip install $OTR_CMAKE_DEFINES -e ${{github.workspace}}
 
     # under windows the library is shared, so that the programs of the find_package
     # consumption below link its import library, and CMake is called with Ninja
@@ -346,7 +367,7 @@ jobs:
         pip install numpy
         mkdir build
         cd build
-        cmake -DCMAKE_INSTALL_PREFIX=$GITHUB_WORKSPACE/install ${{ matrix.os == 'windows' && '-G Ninja -DBUILD_SHARED_LIBS=ON' || '' }} ..
+        cmake -DCMAKE_INSTALL_PREFIX=$GITHUB_WORKSPACE/install ${{ matrix.os == 'windows' && '-G Ninja -DBUILD_SHARED_LIBS=ON' || '' }} ${{ matrix.cmargs }} ..
         cmake --build .
         cmake --install .
         cd $GITHUB_WORKSPACE
@@ -393,18 +414,18 @@ jobs:
       if: ${{ matrix.build-type == 'coverage' }}
       run: pip install coverage
 
-    # the build directory is kept in the checkout, where the coverage run below finds the
-    # libraries and the coverage report their data
+    # the build directory is kept in the checkout, where the coverage run below finds
+    # the libraries and the coverage report their data
     - name: Build & Install OpenTrustRegion with Coverage Flags
       if: ${{ matrix.build-type == 'coverage' }}
       run: |
         pip install -C cmake.build-type=Debug \
                     -C "cmake.define.CMAKE_Fortran_FLAGS=--coverage -g" \
-                    -C build-dir=build ${{github.workspace}}
+                    $OTR_CMAKE_DEFINES -C build-dir=build ${{github.workspace}}
 
     - name: Testing OpenTrustRegion with Coverage
       if: ${{ matrix.build-type == 'coverage' }}
-      run: coverage run --omit="pyopentrustregion/testsuite.py" -m pyopentrustregion.testsuite
+      run: coverage run --omit="pyopentrustregion/testsuite.py,pyopentrustregion/tests.py,pyopentrustregion/extensions/*/tests.py" -m pyopentrustregion.testsuite
 
     - name: Generate Coverage Report
       id: coverage
