@@ -103,8 +103,6 @@ module otr_common_c_interface
         conv_check_c_wrapper
     procedure(hess_x_c_type), pointer :: stability_hess_x_c_wrapper_ptr => &
         stability_hess_x_c_wrapper
-    procedure(hess_x_c_type), pointer :: approx_hess_x_c_wrapper_ptr => &
-        approx_hess_x_c_wrapper
     procedure(logger_c_type), pointer :: logger_c_wrapper_ptr => logger_c_wrapper
     procedure(evaluate_dm_cs_type), pointer :: evaluate_dm_cs_f_wrapper_ptr => &
         evaluate_dm_cs_f_wrapper
@@ -341,8 +339,6 @@ contains
                 if (associated(nested%get_extra_trial_vectors)) &
                     nested_c%get_extra_trial_vectors = &
                     c_funloc(get_extra_trial_vectors_c_wrapper)
-                if (associated(nested%approx_hess_x)) &
-                    nested_c%approx_hess_x = c_funloc(approx_hess_x_c_wrapper)
                 if (associated(nested%conv_check)) &
                     nested_c%conv_check = c_funloc(conv_check_c_wrapper)
                 if (associated(nested%logger)) &
@@ -683,37 +679,6 @@ contains
         error_c = host_stability_hess_x(x_c, hess_x_c, held%callbacks%host_context)
 
     end function stability_hess_x_c_wrapper
-
-    recursive function approx_hess_x_c_wrapper(x_c, hess_x_c, context_c) &
-        result(error_c) bind(C)
-        !
-        ! this function forwards the approximate Hessian linear transformation for C
-        ! hosts straight to the host's C function in the bundle of the level of a
-        ! holder at the address it receives as context, with the host context of the
-        ! level
-        !
-        real(c_rp), intent(in), target :: x_c(*)
-        real(c_rp), intent(out), target :: hess_x_c(*)
-        type(c_ptr), intent(in), value :: context_c
-        integer(c_ip) :: error_c
-
-        type(holder_level_type), pointer :: held
-        procedure(hess_x_c_type), pointer :: host_approx_hess_x
-
-        ! find the level of the holder, without which there is nothing to call
-        held => holder_level(context_c)
-        if (.not. associated(held)) then
-            error_c = 1
-            return
-        end if
-
-        ! call the host's C function with the host context of the level, through a
-        ! local procedure pointer, since gfortran rejects assumed-size arrays as
-        ! arguments of a procedure pointer component
-        host_approx_hess_x => held%callbacks%approx_hess_x
-        error_c = host_approx_hess_x(x_c, hess_x_c, held%callbacks%host_context)
-
-    end function approx_hess_x_c_wrapper
 
     recursive subroutine logger_c_wrapper(message_c, context_c) bind(C)
         !

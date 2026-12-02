@@ -139,10 +139,6 @@ contains
                 settings_c%stability_settings%project, "solver_py_interface", &
                 " by projection function of nested settings", context)) &
                 test_solver_interface = .false.
-            if (.not. check_hess_x_c_funptr( &
-                settings_c%stability_settings%approx_hess_x, "solver_py_interface", &
-                " by approximate Hessian linear transformation function of nested "// &
-                "settings", context)) test_solver_interface = .false.
             if (.not. check_get_extra_trial_vectors_c_funptr( &
                 settings_c%stability_settings%get_extra_trial_vectors, &
                 "solver_py_interface", " by extra trial vector function of nested "// &
@@ -259,12 +255,6 @@ contains
                 settings_c%project, "stability_check_py_interface", &
                 " by given projection function", context)) &
                 test_stability_check_interface = .false.
-
-            ! test passed approximate Hessian linear transformation function
-            if (.not. check_hess_x_c_funptr( &
-                settings_c%approx_hess_x, "stability_check_py_interface", &
-                " by given approximate Hessian linear transformation function", &
-                context)) test_stability_check_interface = .false.
 
             ! test passed extra trial vector function
             if (.not. check_get_extra_trial_vectors_c_funptr( &

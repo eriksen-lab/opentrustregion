@@ -56,12 +56,11 @@ module test_reference
     ! stability check settings
     type(stability_settings_type), parameter :: ref_stability_settings = &
         stability_settings_type( &
-            precond=null(), project=null(), approx_hess_x=null(), &
-            get_extra_trial_vectors=null(), conv_check=null(), logger=null(), &
-            hess_symm=.false., stop_on_instability=.true., conv_tol=5e-6_rp, &
-            stability_thresh=-6e-3_rp, n_random_trial_vectors=6, &
-            n_extra_trial_vectors=14, n_iter=60, jacobi_davidson_start=13, seed=34, &
-            verbose=2, diag_solver="jacobi-davidson")
+            precond=null(), project=null(), get_extra_trial_vectors=null(), &
+            conv_check=null(), logger=null(), hess_symm=.false., &
+            stop_on_instability=.true., conv_tol=5e-6_rp, stability_thresh=-6e-3_rp, &
+            n_random_trial_vectors=6, n_extra_trial_vectors=14, n_iter=60, &
+            jacobi_davidson_start=13, seed=34, verbose=2, diag_solver="jacobi-davidson")
     type(solver_settings_type), parameter :: ref_solver_settings = &
         solver_settings_type( &
             precond=null(), project=null(), get_extra_trial_vectors=null(), &
@@ -532,11 +531,10 @@ contains
         ! set callback function pointers and host context to distinct addresses
         values_out%precond = transfer(8_c_intptr_t, c_null_funptr)
         values_out%project = transfer(9_c_intptr_t, c_null_funptr)
-        values_out%approx_hess_x = transfer(10_c_intptr_t, c_null_funptr)
-        values_out%get_extra_trial_vectors = transfer(11_c_intptr_t, c_null_funptr)
-        values_out%conv_check = transfer(12_c_intptr_t, c_null_funptr)
-        values_out%logger = transfer(13_c_intptr_t, c_null_funptr)
-        values_out%context = transfer(14_c_intptr_t, c_null_ptr)
+        values_out%get_extra_trial_vectors = transfer(10_c_intptr_t, c_null_funptr)
+        values_out%conv_check = transfer(11_c_intptr_t, c_null_funptr)
+        values_out%logger = transfer(12_c_intptr_t, c_null_funptr)
+        values_out%context = transfer(13_c_intptr_t, c_null_ptr)
 
         ! set logicals, real and integers
         values_out%hess_symm = ref_stability_settings%hess_symm
@@ -702,8 +700,6 @@ contains
             field_value = address(values%stability_settings%precond)
         case ("stability_settings.project")
             field_value = address(values%stability_settings%project)
-        case ("stability_settings.approx_hess_x")
-            field_value = address(values%stability_settings%approx_hess_x)
         case ("stability_settings.get_extra_trial_vectors")
             field_value = address(values%stability_settings%get_extra_trial_vectors)
         case ("stability_settings.conv_check")
@@ -852,7 +848,6 @@ contains
 
         settings_c%precond = c_null_funptr
         settings_c%project = c_null_funptr
-        settings_c%approx_hess_x = c_null_funptr
         settings_c%get_extra_trial_vectors = c_null_funptr
         settings_c%conv_check = c_null_funptr
         settings_c%logger = c_null_funptr
@@ -1177,9 +1172,6 @@ contains
             (associated(settings%project, expected%project) .or. &
              .not. (associated(settings%project) .or. &
                     associated(expected%project))) .and. &
-            (associated(settings%approx_hess_x, expected%approx_hess_x) .or. &
-             .not. (associated(settings%approx_hess_x) .or. &
-                    associated(expected%approx_hess_x))) .and. &
             (associated(settings%get_extra_trial_vectors, &
                         expected%get_extra_trial_vectors) .or. &
              .not. (associated(settings%get_extra_trial_vectors) .or. &
@@ -1240,7 +1232,6 @@ contains
         same_stability_callbacks_c = &
             same_funptr(settings_c%precond, expected_c%precond) .and. &
             same_funptr(settings_c%project, expected_c%project) .and. &
-            same_funptr(settings_c%approx_hess_x, expected_c%approx_hess_x) .and. &
             same_funptr(settings_c%get_extra_trial_vectors, &
                         expected_c%get_extra_trial_vectors) .and. &
             same_funptr(settings_c%conv_check, expected_c%conv_check) .and. &
@@ -1283,9 +1274,6 @@ contains
             (associated(callbacks%stability_hess_x, expected%stability_hess_x) .or. &
              .not. (associated(callbacks%stability_hess_x) .or. &
                     associated(expected%stability_hess_x))) .and. &
-            (associated(callbacks%approx_hess_x, expected%approx_hess_x) .or. &
-             .not. (associated(callbacks%approx_hess_x) .or. &
-                    associated(expected%approx_hess_x))) .and. &
             (associated(callbacks%logger, expected%logger) .or. &
              .not. (associated(callbacks%logger) .or. associated(expected%logger)))
 
@@ -1320,16 +1308,15 @@ contains
         ! this function checks that every callback function of stability check
         ! settings converted from C is associated with its wrapper
         !
-        use c_interface, only: &
-            precond_f_wrapper, project_f_wrapper, approx_hess_x_f_wrapper, &
-            get_extra_trial_vectors_f_wrapper, conv_check_f_wrapper, logger_f_wrapper
+        use c_interface, only: precond_f_wrapper, project_f_wrapper, &
+                               get_extra_trial_vectors_f_wrapper, &
+                               conv_check_f_wrapper, logger_f_wrapper
 
         type(stability_settings_type), intent(in) :: settings
 
         stability_callbacks_wrapped = &
             associated(settings%precond, precond_f_wrapper) .and. &
             associated(settings%project, project_f_wrapper) .and. &
-            associated(settings%approx_hess_x, approx_hess_x_f_wrapper) .and. &
             associated(settings%get_extra_trial_vectors, &
                        get_extra_trial_vectors_f_wrapper) .and. &
             associated(settings%conv_check, conv_check_f_wrapper) .and. &

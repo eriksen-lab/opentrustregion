@@ -82,7 +82,6 @@ typedef struct {
   int outer_used_inner_hess_x;
   int get_extra_trial_vectors_called;
   int stability_hess_x_called;
-  int approx_hess_x_called;
   int stability_get_extra_trial_vectors_called;
   int stability_conv_check_called;
   c_real stability_residual_rms_seen;
@@ -277,17 +276,6 @@ static c_int stability_hess_x(const c_real *x, c_real *hx, void *context) {
   if (!ctx)
     return 1;
   ctx->stability_hess_x_called = 1;
-  return hess_x_fun(x, hx, context);
-}
-
-/* An approximate Hessian linear transformation for the stability settings, which the
- * stability check only uses for extra trial vectors when no extra trial vector
- * function is provided. */
-static c_int approx_hess_x(const c_real *x, c_real *hx, void *context) {
-  hartmann_context *ctx = context;
-  if (!ctx)
-    return 1;
-  ctx->approx_hess_x_called = 1;
   return hess_x_fun(x, hx, context);
 }
 
@@ -634,7 +622,6 @@ bool test_settings_layout(void) {
     stability_settings_type ss = s.stability_settings;
     ok &= check_field((uintptr_t)ss.precond, "stability_settings.precond");
     ok &= check_field((uintptr_t)ss.project, "stability_settings.project");
-    ok &= check_field((uintptr_t)ss.approx_hess_x, "stability_settings.approx_hess_x");
     ok &= check_field((uintptr_t)ss.get_extra_trial_vectors,
                       "stability_settings.get_extra_trial_vectors");
     ok &= check_field((uintptr_t)ss.conv_check, "stability_settings.conv_check");
@@ -768,7 +755,6 @@ bool test_solver_c(void) {
   settings.stability = true;
   settings.stability_settings.precond = stability_precond;
   settings.stability_settings.project = stability_project;
-  settings.stability_settings.approx_hess_x = approx_hess_x;
   settings.stability_settings.get_extra_trial_vectors =
       stability_get_extra_trial_vectors;
   settings.stability_settings.conv_check = stability_conv_check;
@@ -902,28 +888,17 @@ bool test_solver_c(void) {
     ok = false;
   }
 
-  /* solve again without an extra trial vector function of the nested settings, which
-   * the internal stability check does not inherit, so that it reaches the approximate
-   * Hessian linear transformation of the nested settings instead, and without a
-   * Hessian linear transformation of the stability check, so that the internal
-   * stability check calls the one the orbital update returns, which finds the state of
-   * the internal stability check current */
+  /* solve again without a Hessian linear transformation of the stability check, so
+   * that the internal stability check calls the one the orbital update returns, which
+   * finds the state of the internal stability check current */
   memcpy(ctx.curr_vars, hartmann6d_near_minimum, sizeof(ctx.curr_vars));
-  ctx.approx_hess_x_called = 0;
   ctx.stability_hess_x_called = 0;
   ctx.nested_n_hess_x_seen = -1;
-  settings.stability_settings.get_extra_trial_vectors = NULL;
   settings.stability_hess_x = NULL;
   error = solver(update_orbs, obj_func, N_PARAM, &settings, &state);
   if (error != 0) {
-    fprintf(stderr, "test_solver_c failed: Produced error without an extra trial "
-                    "vector function of the nested settings.\n");
-    ok = false;
-  }
-  if (!ctx.approx_hess_x_called) {
-    fprintf(stderr, "test_solver_c failed: Approximate Hessian linear transformation "
-                    "set on the nested stability settings was not called by the "
-                    "internal stability check.\n");
+    fprintf(stderr, "test_solver_c failed: Produced error without a Hessian linear "
+                    "transformation of the stability check.\n");
     ok = false;
   }
   if (ctx.stability_hess_x_called ||
@@ -981,7 +956,6 @@ bool test_stability_check_c(void) {
   settings.context = &ctx;
   settings.precond = precond;
   settings.project = project;
-  settings.approx_hess_x = approx_hess_x;
   settings.get_extra_trial_vectors = get_extra_trial_vectors;
   settings.conv_check = stability_conv_check;
   settings.logger = logger;
@@ -1106,11 +1080,8 @@ bool test_stability_check_c(void) {
     ok = false;
   }
 
-  /* also exercise the no-direction path, without extra trial vector function so that
-   * the extra trial vectors are taken from the approximate Hessian linear
-   * transformation, with the state, which the convergence check reads */
-  settings.get_extra_trial_vectors = NULL;
-  ctx.approx_hess_x_called = 0;
+  /* also exercise the no-direction path, with the state, which the convergence check
+   * reads */
   stable = true;
   error =
       stability_check(h_diag, hess_x_fun, N_PARAM, &stable, &settings, &state, NULL);
@@ -1122,12 +1093,6 @@ bool test_stability_check_c(void) {
   if (stable) {
     fprintf(stderr, "test_stability_check_c failed: Stability incorrectly classifies "
                     "stability of saddle point when not passing direction.\n");
-    ok = false;
-  }
-  if (!ctx.approx_hess_x_called) {
-    fprintf(stderr, "test_stability_check_c failed: Approximate Hessian linear "
-                    "transformation was not called without extra trial vector "
-                    "function.\n");
     ok = false;
   }
 

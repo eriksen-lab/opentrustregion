@@ -115,14 +115,13 @@ module opentrustregion_unit_tests
     integer(ip), parameter :: fault_update_orbs = 1, fault_obj_func = 2, &
                               fault_hess_x = 3, fault_precond = 4, fault_project = 5, &
                               fault_conv_check = 6, fault_get_extra_trial_vectors = 7, &
-                              fault_stability_hess_x = 8, fault_approx_hess_x = 9, &
-                              fault_stability_conv_check = 10, n_fault_callbacks = 10
+                              fault_stability_hess_x = 8, &
+                              fault_stability_conv_check = 9, n_fault_callbacks = 9
     character(len=*), parameter :: fault_callback_names(n_fault_callbacks) = &
         [character(len=45) :: "orbital update", "objective function", &
          "Hessian linear transformation", "preconditioner", "projection", &
          "convergence check", "extra trial vector function", "stability check "// &
-         "Hessian linear transformation", "approximate Hessian linear transformation", &
-         "stability check convergence check"]
+         "Hessian linear transformation", "stability check convergence check"]
 
     ! kinds of fault, an error code or a value in an output that is not a number or
     ! infinite, with their names for failure messages
@@ -834,34 +833,6 @@ contains
 
     end subroutine hess_x_fun_asymmetric
 
-    subroutine approx_hess_x_fun(x, hess_x, error, context)
-        !
-        ! this subroutine describes an approximate Hessian linear transformation for
-        ! the Hartmann 6D function, which applies the diagonal of its Hessian
-        !
-        use test_reference, only: check_host_context
-
-        real(rp), intent(in), target :: x(:)
-        real(rp), intent(out), target :: hess_x(:)
-        integer(ip), intent(out) :: error
-        class(*), intent(in), pointer :: context
-
-        class(hartmann6d_context_type), pointer :: state
-        integer(ip) :: i
-
-        ! check host context
-        call check_host_context(context)
-
-        ! get Hartmann 6D state
-        hess_x = 0.0_rp
-        state => resolve_hartmann6d_context(context, error)
-        if (error /= 0) return
-
-        ! apply the diagonal of the Hessian
-        hess_x = [(state%hess(i, i) * x(i), i=1, size(x))]
-
-    end subroutine approx_hess_x_fun
-
     subroutine update_orbs(delta_vars, func, grad, h_diag, hess_x_funptr, error, &
                            context)
         !
@@ -1174,35 +1145,6 @@ contains
         call inject_fault(context, fault_stability_hess_x, error, hess_x(1))
 
     end subroutine faulty_stability_hess_x
-
-    subroutine faulty_approx_hess_x(x, hess_x, error, context)
-        !
-        ! this subroutine describes an approximate Hessian linear transformation for
-        ! the Hartmann 6D function, which is not counted as a Hessian linear
-        ! transformation, into which a fault can be injected
-        !
-        use test_reference, only: check_host_context
-
-        real(rp), intent(in), target :: x(:)
-        real(rp), intent(out), target :: hess_x(:)
-        integer(ip), intent(out) :: error
-        class(*), intent(in), pointer :: context
-
-        class(hartmann6d_context_type), pointer :: state
-
-        ! check host context
-        call check_host_context(context)
-
-        ! get Hartmann 6D state
-        hess_x = 0.0_rp
-        state => resolve_hartmann6d_context(context, error)
-        if (error /= 0) return
-
-        ! apply the exact Hessian without counting it and inject fault
-        hess_x = matmul(state%hess, x)
-        call inject_fault(context, fault_approx_hess_x, error, hess_x(1))
-
-    end subroutine faulty_approx_hess_x
 
     subroutine faulty_update_orbs(delta_vars, func, grad, h_diag, hess_x_funptr, &
                                   error, context)
@@ -2478,7 +2420,7 @@ contains
             default_settings => default_solver_settings, error_solver_max_iter, &
             error_update_orbs, error_conv_check, error_obj_func, error_hess_x, &
             error_solver, error_precond, error_project, error_get_extra_trial_vectors, &
-            error_approx_hess_x, subsystem_solver_options, error_stability_check, &
+            subsystem_solver_options, error_stability_check, &
             function_unchanged_warning_msg
 
         real(rp), parameter :: var_thres = 1e-4_rp
@@ -2488,10 +2430,9 @@ contains
         integer(ip), parameter :: fault_origins(n_fault_callbacks) = &
             [error_update_orbs, error_obj_func, error_hess_x, error_precond, &
              error_project, error_conv_check, error_get_extra_trial_vectors, &
-             error_hess_x, error_approx_hess_x, error_conv_check]
+             error_hess_x, error_conv_check]
         logical, parameter :: value_faults(n_fault_callbacks) = &
-            [.true., .true., .true., .true., .true., .false., .true., .true., .true., &
-             .false.]
+            [.true., .true., .true., .true., .true., .false., .true., .true., .false.]
         character(len=20) :: call_number
         character(len=100) :: fault_name
         type(hartmann6d_fault_context_type), target :: fault_context
@@ -3296,9 +3237,7 @@ contains
         ! calls of every callback function and then letting every one of these calls
         ! fail in turn, by returning an error and, where the callback function returns
         ! values, a value that is not a number, for every subsystem solver without and
-        ! with a perturbed gradient, whose perturbation is projected, the latter
-        ! without the extra trial vector function of the nested settings, which takes
-        ! precedence over their approximate Hessian linear transformation, and with the
+        ! with a perturbed gradient, whose perturbation is projected, and with the
         ! Hessian linear transformation refreshed after the rejected step, and check
         ! that the unfaulted run reaches exactly the callback functions the case uses,
         ! that an error is reported with the origin of the failing callback function, a
@@ -3324,16 +3263,9 @@ contains
                 end if
                 n_calls = fault_context%n_callback_calls
 
-                ! the unfaulted run reaches every callback function but the extra
-                ! trial vector function, which the solver only calls for
-                ! (Jacobi-)Davidson and the stability check only for an unperturbed
-                ! gradient, and the approximate Hessian linear transformation, which
-                ! the stability check only calls for a perturbed gradient
+                ! the unfaulted run reaches every callback function, the extra trial
+                ! vector function at least through the internal stability check
                 expected_calls = .true.
-                expected_calls(fault_get_extra_trial_vectors) = &
-                    .not. grad_noise .or. &
-                    index(subsystem_solver_options(i_solver), "davidson") > 0
-                expected_calls(fault_approx_hess_x) = grad_noise
                 do callback = 1, n_fault_callbacks
                     if ((n_calls(callback) > 0) .neqv. expected_calls(callback)) then
                         write(stderr, *) "test_solver failed: Unfaulted run "// &
@@ -3433,11 +3365,8 @@ contains
             settings%get_extra_trial_vectors => faulty_get_extra_trial_vectors
             settings%stability_hess_x => faulty_stability_hess_x
             settings%stability_settings%conv_check => faulty_stability_conv_check
-            settings%stability_settings%approx_hess_x => faulty_approx_hess_x
-            if (.not. grad_noise) then
-                settings%stability_settings%get_extra_trial_vectors => &
-                    faulty_get_extra_trial_vectors
-            end if
+            settings%stability_settings%get_extra_trial_vectors => &
+                faulty_get_extra_trial_vectors
 
             ! run solver
             faulty_update_orbs_funptr => faulty_update_orbs
@@ -3457,8 +3386,8 @@ contains
             hess_x_type, stability_settings_type, stability_check, &
             error_stability_check, error_stability_check_max_iter, verbosity_warning, &
             error_hess_x, error_precond, error_project, error_conv_check, &
-            error_get_extra_trial_vectors, error_approx_hess_x, diag_solver_options, &
-            unstable_warning_msg, default_stability_settings
+            error_get_extra_trial_vectors, diag_solver_options, unstable_warning_msg, &
+            default_stability_settings
         use test_reference, only: arm_host_context, host_context_reached, &
                                   n_extra_trial_vectors
         use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan
@@ -3468,17 +3397,16 @@ contains
         character(len=*), parameter :: point_names(2) = &
             [character(len=12) :: "minimum", "saddle point"]
         integer(ip), parameter :: &
-            fault_callbacks(6) = [fault_hess_x, fault_precond, fault_project, &
-                                  fault_get_extra_trial_vectors, fault_approx_hess_x, &
+            fault_callbacks(5) = [fault_hess_x, fault_precond, fault_project, &
+                                  fault_get_extra_trial_vectors, &
                                   fault_stability_conv_check], &
-            fault_origins(6) = [error_hess_x, error_precond, error_project, &
-                                error_get_extra_trial_vectors, error_approx_hess_x, &
-                                error_conv_check]
+            fault_origins(5) = [error_hess_x, error_precond, error_project, &
+                                error_get_extra_trial_vectors, error_conv_check]
         real(rp) :: h_diag(n_param), direction(n_param), hess_eigvals(n_param), &
                     hess_eigvecs(n_param, n_param)
         procedure(hess_x_type), pointer :: hess_x_funptr
         logical :: stable, expected_calls(n_fault_callbacks)
-        integer(ip) :: error, i, i_point, i_solver, i_config, callback, i_call, &
+        integer(ip) :: error, i, i_point, i_solver, callback, i_call, &
                        n_calls(n_fault_callbacks), fault_kind
         character(len=300) :: msg
         character(len=20) :: call_number
@@ -3568,45 +3496,33 @@ contains
 
         ! check that the Hessian linear transformation, the preconditioner, the
         ! projection, the extra trial vector function, the convergence check and the
-        ! logging function receive the host context of the settings, and so does the
-        ! approximate Hessian linear transformation, which the extra trial vectors take
-        ! precedence over, in a second call, and that the convergence check reads the
-        ! final state in the caller's record
+        ! logging function receive the host context of the settings and that the
+        ! convergence check reads the final state in the caller's record
         context%stability_state => state
-        do i_config = 1, 2
-            call setup_settings(settings, context)
-            settings%precond => identity_precond
-            settings%project => identity_project
-            settings%conv_check => mock_stability_conv_check
-            if (i_config == 1) then
-                settings%n_extra_trial_vectors = n_extra_trial_vectors
-                settings%get_extra_trial_vectors => mock_get_extra_trial_vectors
-                case_name = "with every callback function and extra trial vectors"
-            else
-                settings%approx_hess_x => approx_hess_x_fun
-                case_name = "with every callback function and an approximate "// &
-                            "Hessian linear transformation"
-            end if
-            call arm_host_context(settings, context)
-            context%seen_residual_rms = -1.0_rp
-            call stability_check(h_diag, hess_x_funptr, stable, error, settings, &
-                                 state, direction)
-            if (error /= 0) then
-                write(stderr, *) "test_stability_check failed: Produced error for "// &
-                    "saddle point "//trim(case_name)//"."
-                test_stability_check = .false.
-            end if
-            if (.not. host_context_reached("stability_check", context)) &
-                test_stability_check = .false.
-            if (.not. is_close(context%seen_residual_rms, state%residual_rms, &
-                               tol * state%residual_rms) .or. &
-                .not. is_above(state%residual_rms, 0.0_rp)) then
-                write(stderr, *) "test_stability_check failed: Convergence check "// &
-                    "did not read the final state in the caller's record "// &
-                    trim(case_name)//"."
-                test_stability_check = .false.
-            end if
-        end do
+        call setup_settings(settings, context)
+        settings%precond => identity_precond
+        settings%project => identity_project
+        settings%conv_check => mock_stability_conv_check
+        settings%n_extra_trial_vectors = n_extra_trial_vectors
+        settings%get_extra_trial_vectors => mock_get_extra_trial_vectors
+        call arm_host_context(settings, context)
+        context%seen_residual_rms = -1.0_rp
+        call stability_check(h_diag, hess_x_funptr, stable, error, settings, state, &
+                             direction)
+        if (error /= 0) then
+            write(stderr, *) "test_stability_check failed: Produced error for "// &
+                "saddle point with every callback function."
+            test_stability_check = .false.
+        end if
+        if (.not. host_context_reached("stability_check", context)) &
+            test_stability_check = .false.
+        if (.not. is_close(context%seen_residual_rms, state%residual_rms, &
+                           tol * state%residual_rms) .or. &
+            .not. is_above(state%residual_rms, 0.0_rp)) then
+            write(stderr, *) "test_stability_check failed: Convergence check did "// &
+                "not read the final state in the caller's record."
+            test_stability_check = .false.
+        end if
         context%stability_state => null()
 
         ! check that the saddle point is found to be unstable without a returned
@@ -3846,97 +3762,79 @@ contains
         end if
 
         ! inject faults by running the stability check at the saddle point with every
-        ! optional callback function, for every diagonalization solver and once with
-        ! extra trial vectors and once with the approximate Hessian linear
-        ! transformation they take precedence over, once without a fault to count the
-        ! calls of every callback function and then letting every one of these calls
-        ! fail in turn, by returning an error and, where the callback function returns
-        ! values, a value that is not a number, and check that the unfaulted run
-        ! reaches exactly the callback functions the case uses, that an error is
-        ! reported with the origin of the failing callback function and a value that
-        ! is not a number as an error of the stability check, that no callback function
-        ! is called after the failing call and that the reported counter still agrees
-        ! with the calls
+        ! optional callback function, once without a fault to count the calls of every
+        ! callback function and then letting every one of these calls fail in turn, by
+        ! returning an error and, where the callback function returns values, a value
+        ! that is not a number, for every diagonalization solver, and check that the
+        ! unfaulted run reaches exactly the callback functions the case uses, that an
+        ! error is reported with the origin of the failing callback function and a
+        ! value that is not a number as an error of the stability check, that no
+        ! callback function is called after the failing call and that the reported
+        ! counter still agrees with the calls
         fault_context%hess = hartmann6d_hessian(saddle_point)
         h_diag = [(fault_context%hess(i, i), i=1, size(h_diag))]
         hess_x_funptr => faulty_hess_x
         do i_solver = 1, size(diag_solver_options)
-            do i_config = 1, 2
-                if (i_config == 1) then
-                    case_name = trim(diag_solver_options(i_solver))// &
-                                " diagonalization solver and extra trial vectors"
-                else
-                    case_name = trim(diag_solver_options(i_solver))// &
-                                " diagonalization solver and approximate Hessian "// &
-                                "linear transformation"
-                end if
-                call run_with_fault(0_ip, 0_ip, error_fault)
-                if (error /= 0) then
-                    write(stderr, *) "test_stability_check failed: Produced error "// &
-                        "without fault for "//trim(case_name)//"."
+            case_name = trim(diag_solver_options(i_solver))//" diagonalization solver"
+            call run_with_fault(0_ip, 0_ip, error_fault)
+            if (error /= 0) then
+                write(stderr, *) "test_stability_check failed: Produced error "// &
+                    "without fault for "//trim(case_name)//"."
+                test_stability_check = .false.
+                cycle
+            end if
+            n_calls = fault_context%n_callback_calls
+
+            ! the unfaulted run reaches every callback function of the stability check
+            ! and the preconditioner, which the Jacobi-Davidson method started at the
+            ! first iteration replaces, only with the Davidson method
+            expected_calls = .false.
+            expected_calls(fault_callbacks) = .true.
+            expected_calls(fault_precond) = diag_solver_options(i_solver) == "davidson"
+            do callback = 1, n_fault_callbacks
+                if ((n_calls(callback) > 0) .neqv. expected_calls(callback)) then
+                    write(stderr, *) "test_stability_check failed: Unfaulted run "// &
+                        trim(merge("did not call", "called      ", &
+                                   expected_calls(callback)))//" "// &
+                        trim(fault_callback_names(callback))//" for "// &
+                        trim(case_name)//"."
                     test_stability_check = .false.
-                    cycle
                 end if
-                n_calls = fault_context%n_callback_calls
+            end do
 
-                ! the unfaulted run reaches every callback function of the stability
-                ! check, the extra trial vector function only in the first case and the
-                ! approximate Hessian linear transformation only in the second, and the
-                ! preconditioner, which the Jacobi-Davidson method started at the first
-                ! iteration replaces, only with the Davidson method or the approximate
-                ! Hessian linear transformation, whose warm start uses it
-                expected_calls = .false.
-                expected_calls(fault_callbacks) = .true.
-                expected_calls(fault_get_extra_trial_vectors) = i_config == 1
-                expected_calls(fault_approx_hess_x) = i_config == 2
-                expected_calls(fault_precond) = &
-                    diag_solver_options(i_solver) == "davidson" .or. i_config == 2
-                do callback = 1, n_fault_callbacks
-                    if ((n_calls(callback) > 0) .neqv. expected_calls(callback)) then
-                        write(stderr, *) "test_stability_check failed: Unfaulted "// &
-                            "run "//trim(merge("did not call", "called      ", &
-                                               expected_calls(callback)))//" "// &
-                            trim(fault_callback_names(callback))//" for "// &
-                            trim(case_name)//"."
-                        test_stability_check = .false.
-                    end if
-                end do
-
-                ! let every call fail in turn
-                do callback = 1, size(fault_callbacks)
-                    do i_call = 1, n_calls(fault_callbacks(callback))
-                        write(call_number, '(I0)') i_call
-                        do fault_kind = error_fault, nan_fault
-                            if (fault_kind == nan_fault .and. &
-                                fault_callbacks(callback) == &
-                                fault_stability_conv_check) cycle
-                            call run_with_fault(fault_callbacks(callback), i_call, &
-                                                fault_kind)
-                            fault_name = trim( &
-                                fault_callback_names(fault_callbacks(callback)))// &
-                                         " returning "// &
-                                         trim(fault_kind_names(fault_kind))// &
-                                         " at call "//trim(call_number)
-                            if (error /= &
-                                merge(fault_origins(callback), error_stability_check, &
-                                      fault_kind == error_fault) + 1) then
-                                write(stderr, *) "test_stability_check failed: "// &
-                                    "Failing "//trim(fault_name)//" not reported "// &
-                                    "with its origin for "//trim(case_name)//"."
-                                test_stability_check = .false.
-                            end if
-                            if (sum(fault_context%n_callback_calls) /= &
-                                fault_context%n_calls_at_fault) then
-                                write(stderr, *) "test_stability_check failed: "// &
-                                    "Callback function called after failing "// &
-                                    trim(fault_name)//" for "//trim(case_name)//"."
-                                test_stability_check = .false.
-                            end if
-                            if (.not. check_call_counts( &
-                                fault_context, "stability_check", "for failing "// &
-                                trim(fault_name)//" for "//trim(case_name), &
-                                n_hess_x=state%n_hess_x)) test_stability_check = .false.
-                        end do
+            ! let every call fail in turn
+            do callback = 1, size(fault_callbacks)
+                do i_call = 1, n_calls(fault_callbacks(callback))
+                    write(call_number, '(I0)') i_call
+                    do fault_kind = error_fault, nan_fault
+                        if (fault_kind == nan_fault .and. &
+                            fault_callbacks(callback) == fault_stability_conv_check) &
+                            cycle
+                        call run_with_fault(fault_callbacks(callback), i_call, &
+                                            fault_kind)
+                        fault_name = &
+                            trim(fault_callback_names(fault_callbacks(callback)))// &
+                            " returning "//trim(fault_kind_names(fault_kind))// &
+                            " at call "//trim(call_number)
+                        if (error /= &
+                            merge(fault_origins(callback), error_stability_check, &
+                                  fault_kind == error_fault) + 1) then
+                            write(stderr, *) "test_stability_check failed: Failing "// &
+                                trim(fault_name)//" not reported with its origin "// &
+                                "for "//trim(case_name)//"."
+                            test_stability_check = .false.
+                        end if
+                        if (sum(fault_context%n_callback_calls) /= &
+                            fault_context%n_calls_at_fault) then
+                            write(stderr, *) "test_stability_check failed: "// &
+                                "Callback function called after failing "// &
+                                trim(fault_name)//" for "//trim(case_name)//"."
+                            test_stability_check = .false.
+                        end if
+                        if (.not. check_call_counts( &
+                            fault_context, "stability_check", "for failing "// &
+                            trim(fault_name)//" for "//trim(case_name), &
+                            n_hess_x=state%n_hess_x)) test_stability_check = .false.
                     end do
                 end do
             end do
@@ -3947,9 +3845,8 @@ contains
         subroutine run_with_fault(fault_callback, fault_call, kind)
             !
             ! this subroutine runs the stability check at the saddle point with the
-            ! diagonalization solver and the trial space of the current case and lets
-            ! the given call of the given callback function fail with a fault of the
-            ! given kind
+            ! diagonalization solver of the current case and lets the given call of the
+            ! given callback function fail with a fault of the given kind
             !
             integer(ip), intent(in) :: fault_callback, fault_call, kind
 
@@ -3962,8 +3859,7 @@ contains
             fault_context%n_calls_at_fault = 0
             fault_context%stability_state => state
 
-            ! set up settings with every optional callback function, the extra trial
-            ! vectors only in the first case
+            ! set up settings with every optional callback function
             settings = stability_settings_type()
             settings%context => fault_context
             settings%diag_solver = diag_solver_options(i_solver)
@@ -3971,11 +3867,8 @@ contains
             settings%precond => faulty_precond
             settings%project => faulty_project
             settings%conv_check => faulty_stability_conv_check
-            settings%approx_hess_x => faulty_approx_hess_x
-            if (i_config == 1) then
-                settings%n_extra_trial_vectors = n_extra_trial_vectors
-                settings%get_extra_trial_vectors => faulty_get_extra_trial_vectors
-            end if
+            settings%n_extra_trial_vectors = n_extra_trial_vectors
+            settings%get_extra_trial_vectors => faulty_get_extra_trial_vectors
 
             ! run stability check
             call stability_check(h_diag, hess_x_funptr, stable, error, settings, &
@@ -6881,24 +6774,16 @@ contains
         ! this function tests the subroutine which generates the initial trial space
         ! for the stability check
         !
-        use opentrustregion_core, only: &
-            stability_settings_type, get_stability_trial_space, &
-            approx_hess_trial_vectors_warning_msg, error_get_extra_trial_vectors, &
-            error_project, error_approx_hess_x
+        use opentrustregion_core, only: stability_settings_type, &
+                                        get_stability_trial_space, &
+                                        error_get_extra_trial_vectors, error_project
 
-        character(len=*), parameter :: case_names(6) = &
-            [character(len=33) :: "Hessian diagonal leading block", "converged "// &
-             "warm start", "warm start that does not converge", "supplied extra "// &
-             "trial vectors", "no extra trial vectors", "vanishing extra trial vectors"]
-        integer(ip), parameter :: n_trial_ref(6) = &
-            [3_ip, 3_ip, 2_ip, n_param, 2_ip, 1_ip]
+        character(len=*), parameter :: case_names(4) = [ &
+            character(len=30) :: "Hessian diagonal leading block", "supplied extra "// &
+            "trial vectors", "no extra trial vectors", "vanishing extra trial vectors"]
+        integer(ip), parameter :: n_trial_ref(4) = [3_ip, n_param, 2_ip, 1_ip]
 
         type(stability_settings_type) :: settings
-        integer(ip), parameter :: &
-            failing_callbacks(3) = &
-                [fault_get_extra_trial_vectors, fault_project, fault_approx_hess_x], &
-            failing_origins(3) = &
-                [error_get_extra_trial_vectors, error_project, error_approx_hess_x]
         real(rp) :: h_diag(n_param), h_diag_copy(n_param), projected_extra(n_param)
         real(rp), allocatable :: red_space_basis(:, :)
         integer(ip) :: error, i, i_case, ref_idx(2), leading_idx(2)
@@ -6926,37 +6811,19 @@ contains
         do i_case = 1, size(case_names)
             select case (i_case)
             case (2)
-                ! supply the diagonal of the Hessian as approximate Hessian, whose
-                ! lowest eigenvectors are the unit vectors along the same directions,
-                ! and negate the Hessian diagonal elements, which then rank these
-                ! directions highest, so that the unit vectors along the lowest
-                ! elements would lead the trial space without the warm start
-                settings%approx_hess_x => approx_hess_x_fun
-                h_diag = -h_diag
-            case (3)
-                ! restore the Hessian diagonal elements, request a single extra trial
-                ! vector, whose warm start begins from a space that has to be expanded
-                ! twice to span all parameters, and let the preconditioner always
-                ! return the first unit vector, so that it can only be expanded once
-                h_diag = -h_diag
-                settings%n_extra_trial_vectors = 1
-                settings%precond => mock_precond_first_unit_vector
-            case (4)
-                ! supply extra trial vectors along the scaled first two unit vectors,
-                ! which take precedence over the warm start, and request as many
-                ! random trial vectors as there are parameters, so that the trial space
-                ! is capped at the full space
+                ! supply extra trial vectors along the scaled first two unit vectors
+                ! and request as many random trial vectors as there are parameters, so
+                ! that the trial space is capped at the full space
                 settings%n_extra_trial_vectors = 2
                 settings%n_random_trial_vectors = n_param
-                settings%precond => null()
                 settings%get_extra_trial_vectors => mock_get_extra_trial_vectors
-            case (5)
+            case (3)
                 ! request no extra trial vectors, so that the trial space consists of
                 ! the random trial vectors alone
                 settings%n_extra_trial_vectors = 0
                 settings%n_random_trial_vectors = 2
                 settings%get_extra_trial_vectors => null()
-            case (6)
+            case (4)
                 ! supply extra trial vectors which all vanish, so that the trial space
                 ! consists of the random trial vector alone
                 settings%n_extra_trial_vectors = 2
@@ -6990,8 +6857,8 @@ contains
             ! the leading vectors are the unit vectors along the lowest Hessian
             ! diagonal elements or along the supplied extra trial vectors, up to their
             ! sign
-            if (any(i_case == [1, 2, 4])) then
-                leading_idx = merge([1_ip, 2_ip], ref_idx, i_case == 4)
+            if (any(i_case == [1, 2])) then
+                leading_idx = merge([1_ip, 2_ip], ref_idx, i_case == 2)
                 if (.not. all(is_close( &
                     abs([(red_space_basis(leading_idx(i), i), i=1, 2)]), 1.0_rp))) then
                     write(stderr, *) "test_get_stability_trial_space failed: "// &
@@ -7001,44 +6868,12 @@ contains
                 end if
             end if
 
-            ! only a warm start which does not converge prints a warning
-            if ((index(context%log_message, &
-                       " "//approx_hess_trial_vectors_warning_msg) /= 0) .neqv. &
-                (i_case == 3)) then
-                write(stderr, *) "test_get_stability_trial_space failed: Warning "// &
-                    "for the warm start printed incorrectly for "// &
-                    trim(case_names(i_case))//"."
-                test_get_stability_trial_space = .false.
-            end if
         end do
-
-        ! a warm start for a single parameter starts from the full space, which spans
-        ! the requested block, so that its eigenvector, the only unit vector, leads the
-        ! trial space
-        settings%get_extra_trial_vectors => null()
-        settings%approx_hess_x => approx_hess_x_fun
-        settings%n_extra_trial_vectors = 1
-        settings%n_random_trial_vectors = 1
-        call get_stability_trial_space(h_diag(:1), red_space_basis, settings, error)
-        if (error /= 0) then
-            write(stderr, *) "test_get_stability_trial_space failed: Produced "// &
-                "error for warm start for a single parameter."
-            test_get_stability_trial_space = .false.
-        else if (any(shape(red_space_basis) /= [1, 1])) then
-            write(stderr, *) "test_get_stability_trial_space failed: Incorrect "// &
-                "number of trial vectors for warm start for a single parameter."
-            test_get_stability_trial_space = .false.
-        else if (.not. is_close(abs(red_space_basis(1, 1)), 1.0_rp)) then
-            write(stderr, *) "test_get_stability_trial_space failed: Trial vector "// &
-                "not normalized for warm start for a single parameter."
-            test_get_stability_trial_space = .false.
-        end if
 
         ! with no random trial vectors requested either, dropping every extra trial
         ! vector leaves nothing to start the Davidson iterations from, which returns an
         ! error and prints an error message
         settings%get_extra_trial_vectors => mock_vanishing_extra_trial_vectors
-        settings%approx_hess_x => null()
         settings%n_extra_trial_vectors = 2
         settings%n_random_trial_vectors = 0
         call setup_error_logging(settings, context)
@@ -7079,49 +6914,19 @@ contains
             test_get_stability_trial_space = .false.
         end if
 
-        ! request two extra trial vectors from a warm start with a projection which
-        ! keeps only the first component, whose single direction the approximate
-        ! Hessian and the preconditioner keep, so that the start space and with it the
-        ! block are cut to it, and check that the trial space consists of the first
-        ! unit vector alone
-        settings%project => mock_project_first_component
-        settings%get_extra_trial_vectors => null()
-        settings%approx_hess_x => approx_hess_x_fun
-        settings%n_extra_trial_vectors = 2
-        settings%n_random_trial_vectors = 1
-        call get_stability_trial_space(h_diag, red_space_basis, settings, error)
-        if (error /= 0) then
-            write(stderr, *) "test_get_stability_trial_space failed: Produced "// &
-                "error for warm start with projection."
-            test_get_stability_trial_space = .false.
-        else if (size(red_space_basis, 2) /= 1) then
-            write(stderr, *) "test_get_stability_trial_space failed: Incorrect "// &
-                "number of trial vectors for warm start with projection."
-            test_get_stability_trial_space = .false.
-        else if (.not. is_close(abs(red_space_basis(1, 1)), 1.0_rp)) then
-            write(stderr, *) "test_get_stability_trial_space failed: Trial vector "// &
-                "not along the first unit vector for warm start with projection."
-            test_get_stability_trial_space = .false.
-        end if
-
-        ! check that the errors of a failing extra trial vector function, of a
-        ! failing projection and of a failing approximate Hessian linear
-        ! transformation, which the extra trial vector function takes precedence over,
-        ! are reported with their origins
-        fault_context%hess = context%hess
-        do i_case = 1, 3
-            call setup_settings(settings, fault_context)
-            settings%project => faulty_project
-            if (i_case < 3) then
-                settings%get_extra_trial_vectors => faulty_get_extra_trial_vectors
-            else
-                settings%approx_hess_x => faulty_approx_hess_x
-            end if
+        ! check that the errors of a failing extra trial vector function and of a
+        ! failing projection are reported with their origins
+        call setup_settings(settings, fault_context)
+        settings%get_extra_trial_vectors => faulty_get_extra_trial_vectors
+        settings%project => faulty_project
+        do i_case = 1, 2
             fault_context%n_callback_calls = 0
-            fault_context%fault_callback = failing_callbacks(i_case)
+            fault_context%fault_callback = &
+                merge(fault_get_extra_trial_vectors, fault_project, i_case == 1)
             fault_context%fault_call = 1
             call get_stability_trial_space(h_diag, red_space_basis, settings, error)
-            if (error /= failing_origins(i_case) + 1) then
+            if (error /= merge(error_get_extra_trial_vectors, error_project, &
+                               i_case == 1) + 1) then
                 write(stderr, *) "test_get_stability_trial_space failed: Error of "// &
                     "failing "// &
                     trim(fault_callback_names(fault_context%fault_callback))// &

@@ -152,7 +152,6 @@ module c_interface
             get_extra_trial_vectors => null()
         procedure(conv_check_c_type), pointer, nopass :: conv_check => null()
         procedure(hess_x_c_type), pointer, nopass :: stability_hess_x => null()
-        procedure(hess_x_c_type), pointer, nopass :: approx_hess_x => null()
         procedure(logger_c_type), pointer, nopass :: logger => null()
         type(c_ptr) :: host_context = c_null_ptr
         type(c_callbacks_type), pointer :: stability => null()
@@ -164,8 +163,7 @@ module c_interface
 
     ! derived type for stability check settings
     type, bind(C) :: stability_settings_type_c
-        type(c_funptr) :: precond, project, approx_hess_x, get_extra_trial_vectors, &
-                          conv_check, logger
+        type(c_funptr) :: precond, project, get_extra_trial_vectors, conv_check, logger
         logical(c_bool) :: hess_symm, stop_on_instability, initialized
         real(c_rp) :: conv_tol, stability_thresh
         integer(c_ip) :: n_random_trial_vectors, n_extra_trial_vectors, n_iter, &
@@ -203,8 +201,6 @@ module c_interface
         conv_check_f_wrapper
     procedure(hess_x_type), pointer :: stability_hess_x_f_wrapper_ptr => &
         stability_hess_x_f_wrapper
-    procedure(hess_x_type), pointer :: approx_hess_x_f_wrapper_ptr => &
-        approx_hess_x_f_wrapper
     procedure(get_extra_trial_vectors_type), pointer :: &
         get_extra_trial_vectors_f_wrapper_ptr => get_extra_trial_vectors_f_wrapper
     procedure(logger_type), pointer :: logger_f_wrapper_ptr => logger_f_wrapper
@@ -337,8 +333,7 @@ contains
         call store_optional_c_callbacks( &
             callbacks, local_settings_c%initialized, local_settings_c%precond, &
             local_settings_c%project, local_settings_c%get_extra_trial_vectors, &
-            local_settings_c%conv_check, c_null_funptr, &
-            local_settings_c%approx_hess_x, local_settings_c%logger, &
+            local_settings_c%conv_check, c_null_funptr, local_settings_c%logger, &
             local_settings_c%context)
 
         ! let the bundle refer to the state and to the host's record, if one is given,
@@ -416,8 +411,7 @@ contains
         call store_optional_c_callbacks( &
             callbacks, settings_c%initialized, settings_c%precond, settings_c%project, &
             settings_c%get_extra_trial_vectors, settings_c%conv_check, &
-            settings_c%stability_hess_x, c_null_funptr, settings_c%logger, &
-            settings_c%context)
+            settings_c%stability_hess_x, settings_c%logger, settings_c%context)
 
         ! the solver lets the internal stability check inherit its optional callback
         ! functions when the nested settings do not provide their own, so the nested
@@ -430,7 +424,6 @@ contains
             settings_c%stability_settings%project, &
             settings_c%stability_settings%get_extra_trial_vectors, &
             settings_c%stability_settings%conv_check, c_null_funptr, &
-            settings_c%stability_settings%approx_hess_x, &
             settings_c%stability_settings%logger, settings_c%stability_settings%context)
         callbacks%stability => stability_callbacks
 
@@ -457,7 +450,7 @@ contains
     subroutine store_optional_c_callbacks( &
         callbacks, initialized, precond_c_funptr, project_c_funptr, &
         get_extra_trial_vectors_c_funptr, conv_check_c_funptr, &
-        stability_hess_x_c_funptr, approx_hess_x_c_funptr, logger_c_funptr, context_c)
+        stability_hess_x_c_funptr, logger_c_funptr, context_c)
         !
         ! this subroutine stores the optional C callback functions and the host context
         ! of C settings in a callback bundle, skipping the ones that were not provided
@@ -465,10 +458,9 @@ contains
         !
         type(c_callbacks_type), intent(inout) :: callbacks
         logical(c_bool), intent(in) :: initialized
-        type(c_funptr), intent(in) :: precond_c_funptr, project_c_funptr, &
-                                      get_extra_trial_vectors_c_funptr, &
-                                      conv_check_c_funptr, stability_hess_x_c_funptr, &
-                                      approx_hess_x_c_funptr, logger_c_funptr
+        type(c_funptr), intent(in) :: &
+            precond_c_funptr, project_c_funptr, get_extra_trial_vectors_c_funptr, &
+            conv_check_c_funptr, stability_hess_x_c_funptr, logger_c_funptr
         type(c_ptr), intent(in) :: context_c
 
         ! settings that were not initialized are replaced by the default settings and
@@ -490,8 +482,6 @@ contains
             call c_f_procpointer(cptr=conv_check_c_funptr, fptr=callbacks%conv_check)
         if (c_associated(stability_hess_x_c_funptr)) call c_f_procpointer( &
             cptr=stability_hess_x_c_funptr, fptr=callbacks%stability_hess_x)
-        if (c_associated(approx_hess_x_c_funptr)) call c_f_procpointer( &
-            cptr=approx_hess_x_c_funptr, fptr=callbacks%approx_hess_x)
         if (c_associated(logger_c_funptr)) &
             call c_f_procpointer(cptr=logger_c_funptr, fptr=callbacks%logger)
 
@@ -747,28 +737,6 @@ contains
 
     end subroutine stability_hess_x_f_wrapper
 
-    subroutine approx_hess_x_f_wrapper(x, hess_x, error, context)
-        !
-        ! this subroutine exposes a C-implemented approximate Hessian linear
-        ! transformation to Fortran
-        !
-        real(rp), intent(in), target :: x(:)
-        real(rp), intent(out), target :: hess_x(:)
-        integer(ip), intent(out) :: error
-        class(*), intent(in), pointer :: context
-
-        ! call C function
-        select type (callbacks => context)
-        class is (c_callbacks_type)
-            call copy_state_to_c(callbacks)
-            call hess_x_f_wrapper_impl(callbacks%approx_hess_x, x, hess_x, error, &
-                                       callbacks%host_context)
-        class default
-            error = 1
-        end select
-
-    end subroutine approx_hess_x_f_wrapper
-
     subroutine get_extra_trial_vectors_f_wrapper(trial_vectors, error, context)
         !
         ! this subroutine exposes a C-implemented extra trial vector function to Fortran
@@ -994,11 +962,6 @@ contains
             else
                 settings%project => null()
             end if
-            if (c_associated(settings_c%approx_hess_x)) then
-                settings%approx_hess_x => approx_hess_x_f_wrapper
-            else
-                settings%approx_hess_x => null()
-            end if
             if (c_associated(settings_c%get_extra_trial_vectors)) then
                 settings%get_extra_trial_vectors => get_extra_trial_vectors_f_wrapper
             else
@@ -1112,7 +1075,6 @@ contains
         ! callback functions cannot be converted
         settings_c%precond = c_null_funptr
         settings_c%project = c_null_funptr
-        settings_c%approx_hess_x = c_null_funptr
         settings_c%get_extra_trial_vectors = c_null_funptr
         settings_c%conv_check = c_null_funptr
         settings_c%logger = c_null_funptr

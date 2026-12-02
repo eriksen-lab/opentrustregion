@@ -699,9 +699,6 @@ contains
             (associated(host%stability_hess_x, expected%stability_hess_x) .or. &
              .not. (associated(host%stability_hess_x) .or. &
                     associated(expected%stability_hess_x))) .and. &
-            (associated(host%approx_hess_x, expected%approx_hess_x) .or. &
-             .not. (associated(host%approx_hess_x) .or. &
-                    associated(expected%approx_hess_x))) .and. &
             (associated(host%logger, expected%logger) .or. &
              .not. (associated(host%logger) .or. associated(expected%logger)))
 

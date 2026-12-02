@@ -649,7 +649,6 @@ class StabilitySettingsC(Structure):
     _fields_ = [
         ("precond", c_void_p),
         ("project", c_void_p),
-        ("approx_hess_x", c_void_p),
         ("get_extra_trial_vectors", c_void_p),
         ("conv_check", c_void_p),
         ("logger", c_void_p),
@@ -949,11 +948,6 @@ class StabilitySettings(Settings):
     callback_fields = {
         "precond": (PrecondInterface, precond_interface_type, PrecondPyInterface),
         "project": (ProjectInterface, project_interface_type, ProjectPyInterface),
-        "approx_hess_x": (
-            SettingsHessXInterface,
-            hess_x_interface_type,
-            HessXPyInterface,
-        ),
         "get_extra_trial_vectors": (
             GetExtraTrialVectorsInterface,
             get_extra_trial_vectors_interface_type,
@@ -969,7 +963,6 @@ class StabilitySettings(Settings):
 
     precond: Optional[Callable[[np.ndarray, float, np.ndarray], None]]
     project: Optional[Callable[[np.ndarray], None]]
-    approx_hess_x: Optional[Callable[[np.ndarray, np.ndarray], None]]
     get_extra_trial_vectors: Optional[Callable[[np.ndarray], None]]
     conv_check: Optional[Callable[[], bool]]
     logger: Optional[Callable[[str], None]]

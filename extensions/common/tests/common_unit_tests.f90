@@ -216,24 +216,6 @@ contains
 
     end subroutine mock_host_stability_hess_x
 
-    subroutine mock_host_approx_hess_x(x, hess_x, error, context)
-        !
-        ! this subroutine is a mock host approximate Hessian linear transformation,
-        ! which behaves like the Hessian linear transformation but is a different
-        ! function
-        !
-        use otr_common_mock, only: mock_hess_x, host_called
-
-        real(rp), intent(in), target :: x(:)
-        real(rp), intent(out), target :: hess_x(:)
-        integer(ip), intent(out) :: error
-        class(*), intent(in), pointer :: context
-
-        call mock_hess_x(x, hess_x, error, context)
-        host_called = "approx_hess_x"
-
-    end subroutine mock_host_approx_hess_x
-
     subroutine mock_host_logger(message, context)
         !
         ! this subroutine is a mock host logging function of the solver, which appends
@@ -869,7 +851,6 @@ contains
             host%project => mock_host_project
             host%conv_check => mock_host_conv_check
             host%stability_hess_x => mock_host_stability_hess_x
-            host%approx_hess_x => mock_host_approx_hess_x
             host%logger => mock_host_logger
         end associate
         associate (host => extension%stability_level%host)
@@ -877,7 +858,6 @@ contains
             host%project => mock_host_stability_project
             host%conv_check => mock_host_stability_conv_check
             host%stability_hess_x => mock_host_stability_hess_x
-            host%approx_hess_x => mock_host_approx_hess_x
             host%logger => mock_host_stability_logger
         end associate
 
@@ -1375,7 +1355,7 @@ contains
         use otr_common, only: host_record_type, provided_roles_type, precond_callback, &
                               project_callback, get_extra_trial_vectors_callback, &
                               conv_check_callback, stability_hess_x_callback, &
-                              approx_hess_x_callback, logger_callback
+                              logger_callback
         use otr_common_test_reference, only: same_callbacks
         use otr_common_mock, only: mock_precond, mock_get_extra_trial_vectors
 
@@ -1414,7 +1394,6 @@ contains
                     nested%project => mock_host_stability_project
                     nested%get_extra_trial_vectors => &
                         mock_host_stability_get_extra_trial_vectors
-                    nested%approx_hess_x => mock_host_approx_hess_x
                     nested%conv_check => mock_host_stability_conv_check
                     nested%logger => mock_host_stability_logger
                 end associate
@@ -1446,10 +1425,7 @@ contains
                     project=mock_host_stability_project, &
                     conv_check=mock_host_stability_conv_check, &
                     stability_hess_x=mock_host_stability_hess_x, &
-                    approx_hess_x=mock_host_approx_hess_x, &
                     logger=mock_host_stability_logger)
-                expected_settings%stability_settings%approx_hess_x => &
-                    approx_hess_x_callback
                 expected_settings%stability_settings%conv_check => conv_check_callback
             else
                 expected_stability_context => context
@@ -2243,68 +2219,6 @@ contains
         end if
 
     end function test_stability_hess_x_callback
-
-    logical(c_bool) function test_approx_hess_x_callback() bind(C)
-        !
-        ! this function tests the approximate Hessian linear transformation, which
-        ! forwards to the host's one saved in the level of an extension object it
-        ! receives as context
-        !
-        use opentrustregion_unit_tests, only: test_context_type
-        use otr_common, only: approx_hess_x_callback
-        use test_reference, only: n_param
-
-        type(mock_extension_type), target :: extension
-        type(test_context_type), target :: contexts(2)
-        class(*), pointer :: context
-        real(rp) :: x(n_param), hess_x(n_param)
-        integer(ip) :: error, i_level
-        character(len=*), parameter :: host_callbacks(2) = &
-            [character(len=13) :: "approx_hess_x", "approx_hess_x"]
-
-        ! assume tests pass
-        test_approx_hess_x_callback = .true.
-
-        ! set up a vector
-        call random_number(x)
-
-        ! call the approximate Hessian linear transformation with the levels of the
-        ! solver and of the stability check as context and determine if it forwards to
-        ! the host's one of the level with its host context and returns its results and
-        ! error
-        do i_level = 1, 2
-            call setup_mock_extension(extension, contexts(1), contexts(2))
-            contexts(i_level)%mock_error = 3
-            context => level_context(extension, i_level)
-            call approx_hess_x_callback(x, hess_x, error, context)
-            if (error /= 3) then
-                write(stderr, *) "test_approx_hess_x_callback failed: Error of the "// &
-                    "host's callback function not passed on for the "// &
-                    trim(level_names(i_level))//"."
-                test_approx_hess_x_callback = .false.
-            end if
-            if (.not. all(is_close(hess_x, 4.0_rp * x))) then
-                write(stderr, *) "test_approx_hess_x_callback failed: Result of "// &
-                    "the host's callback function not returned for the "// &
-                    trim(level_names(i_level))//"."
-                test_approx_hess_x_callback = .false.
-            end if
-            if (.not. check_forwarded("approx_hess_x_callback", i_level, &
-                                      trim(host_callbacks(i_level)), contexts)) &
-                test_approx_hess_x_callback = .false.
-        end do
-
-        ! call the approximate Hessian linear transformation without a level, which has
-        ! to produce an error
-        context => null()
-        call approx_hess_x_callback(x, hess_x, error, context)
-        if (error /= 1) then
-            write(stderr, *) "test_approx_hess_x_callback failed: No error "// &
-                "produced without a level."
-            test_approx_hess_x_callback = .false.
-        end if
-
-    end function test_approx_hess_x_callback
 
     logical(c_bool) function test_logger_callback() bind(C)
         !

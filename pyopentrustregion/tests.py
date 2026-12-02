@@ -137,7 +137,6 @@ fortran_tests = {
         "warn_uninitialized_settings",
     ],
     "c_interface_unit_tests": [
-        "approx_hess_x_f_wrapper",
         "assign_solver_c_f",
         "assign_solver_f_c",
         "assign_solver_state_c_f",
@@ -175,7 +174,9 @@ fortran_tests = {
         "h2o_fb_solver_jacobi_davidson_ah",
         "h2o_fb_solver_jacobi_davidson_ls",
         "h2o_fb_solver_line_search",
+        "h2o_fb_solver_refresh_hess",
         "h2o_fb_solver_stability",
+        "h2o_fb_solver_stability_hess_x",
         "h2o_fb_solver_tcg",
         "h2o_fb_stability_check_default",
         "h2o_fb_stability_check_hess_symm",
@@ -477,9 +478,6 @@ class PyInterfaceUnitTests(unittest.TestCase):
         settings.stability_settings.project = recording(
             "stability_project", self._mock_project
         )
-        settings.stability_settings.approx_hess_x = recording(
-            "stability_approx_hess_x", self._mock_hess_x
-        )
         settings.stability_settings.get_extra_trial_vectors = recording(
             "stability_get_extra_trial_vectors", self._mock_get_extra_trial_vectors
         )
@@ -536,7 +534,6 @@ class PyInterfaceUnitTests(unittest.TestCase):
             "stability_hess_x",
             "stability_precond",
             "stability_project",
-            "stability_approx_hess_x",
             "stability_get_extra_trial_vectors",
             "stability_conv_check",
         ]:
@@ -691,7 +688,6 @@ class PyInterfaceUnitTests(unittest.TestCase):
         settings = StabilitySettings()
         settings.precond = self._mock_precond
         settings.project = self._mock_project
-        settings.approx_hess_x = mock_hess_x
         settings.get_extra_trial_vectors = self._mock_get_extra_trial_vectors
         settings.conv_check = self._mock_conv_check
         settings.logger = messages.append
@@ -1061,7 +1057,6 @@ class PyInterfaceUnitTests(unittest.TestCase):
             "get_extra_trial_vectors": (vector_ptr, 1),
             "conv_check": (pointer(c_bool()),),
             "stability_hess_x": (vector_ptr, vector_ptr),
-            "approx_hess_x": (vector_ptr, vector_ptr),
         }
 
         def raising(failure):
@@ -2060,13 +2055,6 @@ class PyInterfaceUnitTests(unittest.TestCase):
             ),
             (
                 nested,
-                "approx_hess_x",
-                scale_into(6.0),
-                output_call(lambda func, out: func(x, out)),
-                6.0 * x,
-            ),
-            (
-                nested,
                 "get_extra_trial_vectors",
                 trial_vectors_body,
                 output_call(lambda func, out: func(out), (n_vectors, n_param)),
@@ -2533,12 +2521,6 @@ class PyIntegrationTests(Hartmann6DProblem, unittest.TestCase):
             state["nested_n_hess_x_seen"] = solver_state.stability_state.n_hess_x
             hv[:] = state["hess"] @ v
 
-        # an approximate Hessian linear transformation, which the stability check only
-        # uses for extra trial vectors when no extra trial vector function is provided
-        def approx_hess_x(v, hv):
-            state["called"].add("stability_approx_hess_x")
-            hv[:] = state["hess"] @ v
-
         # convergence check of the internal stability check, which reads the RMS
         # residual of the lowest eigenpair from the nested state, records it and
         # accepts a converged residual
@@ -2559,7 +2541,6 @@ class PyIntegrationTests(Hartmann6DProblem, unittest.TestCase):
         settings.stability = True
         settings.stability_settings.precond = recording_precond("stability_precond")
         settings.stability_settings.project = recording_callback("stability_project")
-        settings.stability_settings.approx_hess_x = approx_hess_x
         settings.stability_settings.get_extra_trial_vectors = (
             recording_get_extra_trial_vectors("stability_get_extra_trial_vectors")
         )
@@ -2641,16 +2622,12 @@ class PyIntegrationTests(Hartmann6DProblem, unittest.TestCase):
                 )
                 test_passed = False
 
-        # solve again without an extra trial vector function of the nested settings,
-        # which the internal stability check does not inherit, so that it reaches the
-        # approximate Hessian linear transformation of the nested settings instead, and
-        # without a Hessian linear transformation of the stability check, so that the
-        # internal stability check calls the one the orbital update returns, which
-        # finds the state of the internal stability check current
+        # solve again without a Hessian linear transformation of the stability check,
+        # so that the internal stability check calls the one the orbital update
+        # returns, which finds the state of the internal stability check current
         state["curr"] = self.near_minimum.copy()
         state["called"].clear()
         state["nested_n_hess_x_seen"] = None
-        settings.stability_settings.get_extra_trial_vectors = None
         settings.stability_hess_x = None
         solver(update_orbs, obj_func, self.n_param, settings, state=solver_state)
         if (
@@ -2663,13 +2640,6 @@ class PyIntegrationTests(Hartmann6DProblem, unittest.TestCase):
                 " test_solver_py failed: Hessian linear transformation of the orbital "
                 "update was not called by the internal stability check with its state "
                 "current."
-            )
-            test_passed = False
-        if "stability_approx_hess_x" not in state["called"]:
-            print(
-                " test_solver_py failed: Approximate Hessian linear transformation set "
-                "on the nested stability settings was not called by the internal "
-                "stability check."
             )
             test_passed = False
         self.assertTrue(test_passed, "test_solver_py failed")
@@ -2696,12 +2666,6 @@ class PyIntegrationTests(Hartmann6DProblem, unittest.TestCase):
         def logger(msg):
             called.add("logger")
 
-        # an approximate Hessian linear transformation, which the stability check only
-        # uses for extra trial vectors when no extra trial vector function is provided
-        def approx_hess_x(v, hv):
-            called.add("approx_hess_x")
-            hv[:] = H @ v
-
         # an extra trial vector function that contributes no direction and a
         # convergence check that reads the RMS residual of the lowest eigenpair from the
         # state, records it and accepts a converged residual
@@ -2719,7 +2683,6 @@ class PyIntegrationTests(Hartmann6DProblem, unittest.TestCase):
         settings = StabilitySettings()
         settings.precond = precond
         settings.project = project
-        settings.approx_hess_x = approx_hess_x
         settings.get_extra_trial_vectors = get_extra_trial_vectors
         settings.conv_check = conv_check
         settings.logger = logger
@@ -2797,12 +2760,8 @@ class PyIntegrationTests(Hartmann6DProblem, unittest.TestCase):
             test_passed = False
 
         # also exercise the call without a direction at the minimum, where the
-        # stability flag differs from the False the wrapper starts from, without extra
-        # trial vector function so that the extra trial vectors are taken from the
-        # approximate Hessian linear transformation, with the state, which the
-        # convergence check reads
-        settings.get_extra_trial_vectors = None
-        called.discard("approx_hess_x")
+        # stability flag differs from the False the wrapper starts from, with the
+        # state, which the convergence check reads
         stable = stability_check(
             h_diag, hess_x, self.n_param, settings, state=stability_state
         )
@@ -2812,21 +2771,12 @@ class PyIntegrationTests(Hartmann6DProblem, unittest.TestCase):
                 "stability of minimum when not passing direction."
             )
             test_passed = False
-        if "approx_hess_x" not in called:
-            print(
-                " test_stability_check_py failed: Approximate Hessian linear "
-                "transformation was not called without extra trial vector function."
-            )
-            test_passed = False
 
         # at a saddle, the stability flag and the sign of the lowest eigenvalue have
         # to differ from the ones returned at the minimum and the returned direction
-        # has to be a normalized direction of negative curvature, with the extra trial
-        # vector function again, so that the extra trial vectors are not taken from the
-        # approximate Hessian linear transformation, which is exact here
+        # has to be a normalized direction of negative curvature
         H = self._hess(self.saddle_point)
         h_diag = np.diag(H).copy()
-        settings.get_extra_trial_vectors = get_extra_trial_vectors
         stable = stability_check(
             h_diag, hess_x, self.n_param, settings, kappa=kappa, state=stability_state
         )

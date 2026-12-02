@@ -728,13 +728,11 @@ contains
         use c_interface, only: solver_settings_type_c
         use otr_common, only: precond_callback, project_callback, &
                               get_extra_trial_vectors_callback, conv_check_callback, &
-                              stability_hess_x_callback, approx_hess_x_callback, &
-                              logger_callback
+                              stability_hess_x_callback, logger_callback
         use otr_common_c_interface, only: &
             extension_holder_type, wire_solver_settings_c, precond_c_wrapper, &
             project_c_wrapper, get_extra_trial_vectors_c_wrapper, &
-            conv_check_c_wrapper, stability_hess_x_c_wrapper, approx_hess_x_c_wrapper, &
-            logger_c_wrapper
+            conv_check_c_wrapper, stability_hess_x_c_wrapper, logger_c_wrapper
         use otr_common_unit_tests, only: mock_extension_type
         use test_reference, only: get_reference_solver_values, unset_callbacks, &
                                   same_callbacks, ref_solver_settings, operator(/=)
@@ -789,14 +787,12 @@ contains
                     nested%precond => precond_callback
                     nested%project => project_callback
                     nested%get_extra_trial_vectors => get_extra_trial_vectors_callback
-                    nested%approx_hess_x => approx_hess_x_callback
                     nested%conv_check => conv_check_callback
                     nested%logger => logger_callback
                     nested_c%precond = c_funloc(precond_c_wrapper)
                     nested_c%project = c_funloc(project_c_wrapper)
                     nested_c%get_extra_trial_vectors = &
                         c_funloc(get_extra_trial_vectors_c_wrapper)
-                    nested_c%approx_hess_x = c_funloc(approx_hess_x_c_wrapper)
                     nested_c%conv_check = c_funloc(conv_check_c_wrapper)
                     nested_c%logger = c_funloc(logger_c_wrapper)
                 end associate
@@ -1440,68 +1436,6 @@ contains
         end if
 
     end function test_stability_hess_x_c_wrapper
-
-    logical(c_bool) function test_approx_hess_x_c_wrapper() bind(C)
-        !
-        ! this function tests the C wrapper of the approximate Hessian linear
-        ! transformation, which forwards to the host's C function in the bundle of the
-        ! level of a holder at the address it receives as context
-        !
-        use c_interface_unit_tests, only: mock_approx_hess_x
-        use otr_common_c_interface, only: extension_holder_type, approx_hess_x_c_wrapper
-        use otr_common_unit_tests, only: level_names
-        use test_reference, only: host_context, host_context_reached
-
-        type(extension_holder_type), target :: holder
-        real(c_rp) :: x_c(n_param), hess_x_c(n_param)
-        integer(c_ip) :: error_c
-        integer(ip) :: i_level
-
-        ! assume tests pass
-        test_approx_hess_x_c_wrapper = .true.
-
-        ! set up a vector
-        call random_number(x_c)
-
-        ! call the approximate Hessian linear transformation with the addresses of the
-        ! levels of the solver and of the stability check of a holder, whose bundles
-        ! both hold the host's approximate Hessian linear transformation but only the
-        ! bundle of the level called holds the host context, and determine if it
-        ! forwards to the host's approximate Hessian linear transformation with that
-        ! host context and returns its results and error
-        do i_level = 1, 2
-            call arm_holder_level(holder, i_level)
-            holder%solver_level%callbacks%approx_hess_x => mock_approx_hess_x
-            holder%stability_level%callbacks%approx_hess_x => mock_approx_hess_x
-            host_context%mock_error = 3
-            error_c = approx_hess_x_c_wrapper(x_c, hess_x_c, &
-                                              holder_level_context(holder, i_level))
-            if (error_c /= 3) then
-                write(stderr, *) "test_approx_hess_x_c_wrapper failed: Error of "// &
-                    "the host's callback function not passed on for the "// &
-                    trim(level_names(i_level))//"."
-                test_approx_hess_x_c_wrapper = .false.
-            end if
-            if (.not. all(is_close(hess_x_c, 6.0_c_rp * x_c))) then
-                write(stderr, *) "test_approx_hess_x_c_wrapper failed: Result of "// &
-                    "the host's callback function not returned for the "// &
-                    trim(level_names(i_level))//"."
-                test_approx_hess_x_c_wrapper = .false.
-            end if
-            if (.not. host_context_reached("approx_hess_x_c_wrapper")) &
-                test_approx_hess_x_c_wrapper = .false.
-        end do
-
-        ! call the approximate Hessian linear transformation without a holder, which
-        ! has to produce an error
-        error_c = approx_hess_x_c_wrapper(x_c, hess_x_c, c_null_ptr)
-        if (error_c /= 1) then
-            write(stderr, *) "test_approx_hess_x_c_wrapper failed: No error "// &
-                "produced without a holder."
-            test_approx_hess_x_c_wrapper = .false.
-        end if
-
-    end function test_approx_hess_x_c_wrapper
 
     logical(c_bool) function test_logger_c_wrapper() bind(C)
         !

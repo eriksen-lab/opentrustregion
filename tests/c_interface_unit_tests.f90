@@ -42,7 +42,6 @@ module c_interface_unit_tests
         mock_stability_conv_check
     procedure(hess_x_c_type), pointer :: mock_stability_hess_x_ptr => &
         mock_stability_hess_x
-    procedure(hess_x_c_type), pointer :: mock_approx_hess_x_ptr => mock_approx_hess_x
     procedure(get_extra_trial_vectors_c_type), pointer :: &
         mock_stability_get_extra_trial_vectors_ptr => &
         mock_stability_get_extra_trial_vectors
@@ -248,28 +247,6 @@ contains
         error = host_context_error(context_c)
 
     end function mock_stability_hess_x
-
-    function mock_approx_hess_x(x, hess_x, context_c) result(error) bind(C)
-        !
-        ! this function is a test function for the C approximate Hessian linear
-        ! transformation, which scales by a different factor than the other Hessian
-        ! linear transformations, so that they cannot be confused
-        !
-        use test_reference, only: check_host_context_c, host_context_error
-
-        real(c_rp), intent(in), target :: x(*)
-        real(c_rp), intent(out), target :: hess_x(*)
-        type(c_ptr), intent(in), value :: context_c
-        integer(c_ip) :: error
-
-        ! check host context
-        call check_host_context_c(context_c)
-
-        hess_x(:n_param) = 6 * x(:n_param)
-
-        error = host_context_error(context_c)
-
-    end function mock_approx_hess_x
 
     function mock_get_extra_trial_vectors(trial_vectors, n_extra_trial_vectors_c, &
                                           context_c) result(error) bind(C)
@@ -480,7 +457,6 @@ contains
         call arm_host_context_c(settings%context)
         settings%stability_settings%precond = c_funloc(mock_stability_precond)
         settings%stability_settings%project = c_funloc(mock_stability_project)
-        settings%stability_settings%approx_hess_x = c_funloc(mock_approx_hess_x)
         settings%stability_settings%get_extra_trial_vectors = &
             c_funloc(mock_stability_get_extra_trial_vectors)
         settings%stability_settings%conv_check = c_funloc(mock_stability_conv_check)
@@ -707,7 +683,6 @@ contains
             call get_reference_stability_values(settings)
             settings%precond = c_funloc(mock_precond)
             settings%project = c_funloc(mock_project)
-            settings%approx_hess_x = c_funloc(mock_approx_hess_x)
             settings%get_extra_trial_vectors = c_funloc(mock_get_extra_trial_vectors)
             settings%conv_check = c_funloc(mock_conv_check)
             settings%logger = c_funloc(mock_logger)
@@ -971,8 +946,6 @@ contains
             if (i_case >= 3) then
                 settings_c%stability_settings%precond = c_funloc(mock_stability_precond)
                 settings_c%stability_settings%project = c_funloc(mock_stability_project)
-                settings_c%stability_settings%approx_hess_x = &
-                    c_funloc(mock_approx_hess_x)
                 settings_c%stability_settings%get_extra_trial_vectors = &
                     c_funloc(mock_stability_get_extra_trial_vectors)
                 settings_c%stability_settings%conv_check = &
@@ -989,7 +962,6 @@ contains
                 expected_stability_callbacks%project => mock_stability_project
                 expected_stability_callbacks%get_extra_trial_vectors => &
                     mock_stability_get_extra_trial_vectors
-                expected_stability_callbacks%approx_hess_x => mock_approx_hess_x
                 expected_stability_callbacks%conv_check => mock_stability_conv_check
                 expected_stability_callbacks%logger => mock_stability_logger
             end if
@@ -1099,7 +1071,6 @@ contains
         settings_c%context = c_loc(host_context)
         settings_c%stability_settings%precond = c_funloc(mock_stability_precond)
         settings_c%stability_settings%project = c_funloc(mock_stability_project)
-        settings_c%stability_settings%approx_hess_x = c_funloc(mock_approx_hess_x)
         settings_c%stability_settings%get_extra_trial_vectors = &
             c_funloc(mock_stability_get_extra_trial_vectors)
         settings_c%stability_settings%conv_check = c_funloc(mock_stability_conv_check)
@@ -1149,14 +1120,13 @@ contains
             precond=mock_precond, project=mock_project, &
             get_extra_trial_vectors=mock_get_extra_trial_vectors, &
             conv_check=mock_conv_check, stability_hess_x=mock_stability_hess_x, &
-            approx_hess_x=mock_approx_hess_x, logger=mock_logger)
+            logger=mock_logger)
 
         ! store the callback functions and host context of initialized settings
         call store_optional_c_callbacks( &
             callbacks, .true._c_bool, c_funloc(mock_precond), c_funloc(mock_project), &
             c_funloc(mock_get_extra_trial_vectors), c_funloc(mock_conv_check), &
-            c_funloc(mock_stability_hess_x), c_funloc(mock_approx_hess_x), &
-            c_funloc(mock_logger), c_loc(host_context))
+            c_funloc(mock_stability_hess_x), c_funloc(mock_logger), c_loc(host_context))
         if (.not. same_callbacks(callbacks, stored)) then
             write(stderr, *) "test_store_optional_c_callbacks failed: Callback "// &
                 "functions of initialized settings not stored."
@@ -1170,9 +1140,9 @@ contains
 
         ! store initialized settings that provide nothing, the callback functions and
         ! host context already in the bundle have to be kept
-        call store_optional_c_callbacks( &
-            callbacks, .true._c_bool, c_null_funptr, c_null_funptr, c_null_funptr, &
-            c_null_funptr, c_null_funptr, c_null_funptr, c_null_funptr, c_null_ptr)
+        call store_optional_c_callbacks(callbacks, .true._c_bool, c_null_funptr, &
+                                        c_null_funptr, c_null_funptr, c_null_funptr, &
+                                        c_null_funptr, c_null_funptr, c_null_ptr)
         if (.not. same_callbacks(callbacks, stored)) then
             write(stderr, *) "test_store_optional_c_callbacks failed: Callback "// &
                 "functions in the bundle replaced by ones that were not provided."
@@ -1190,8 +1160,7 @@ contains
         call store_optional_c_callbacks( &
             callbacks, .false._c_bool, c_funloc(mock_precond), c_funloc(mock_project), &
             c_funloc(mock_get_extra_trial_vectors), c_funloc(mock_conv_check), &
-            c_funloc(mock_stability_hess_x), c_funloc(mock_approx_hess_x), &
-            c_funloc(mock_logger), c_loc(host_context))
+            c_funloc(mock_stability_hess_x), c_funloc(mock_logger), c_loc(host_context))
         if (.not. same_callbacks(callbacks, c_callbacks_type())) then
             write(stderr, *) "test_store_optional_c_callbacks failed: Callback "// &
                 "functions of settings that were not initialized stored."
@@ -1749,12 +1718,11 @@ contains
         ! assume tests pass
         test_stability_hess_x_f_wrapper = .true.
 
-        ! inject mock C function next to the other Hessian linear transformations,
-        ! which scale by different factors, so that a wrapper calling one of them is
-        ! detected, and hand the bundle to the wrapper as its context
+        ! inject mock C function next to the Hessian linear transformation of the
+        ! orbital update, which scales by a different factor, so that a wrapper calling
+        ! it is detected, and hand the bundle to the wrapper as its context
         callbacks%hess_x => mock_hess_x
         callbacks%stability_hess_x => mock_stability_hess_x
-        callbacks%approx_hess_x => mock_approx_hess_x
         call arm_host_context_c(callbacks%host_context)
         call arm_state_c(callbacks)
         context => callbacks
@@ -1793,70 +1761,6 @@ contains
         end if
 
     end function test_stability_hess_x_f_wrapper
-
-    logical(c_bool) function test_approx_hess_x_f_wrapper() bind(C)
-        !
-        ! this function tests the Fortran wrapper for the approximate Hessian linear
-        ! transformation
-        !
-        use opentrustregion_core, only: hess_x_type
-        use c_interface, only: c_callbacks_type, approx_hess_x_f_wrapper
-        use test_reference, only: check_hess_x_funptr, host_context, &
-                                  arm_host_context_c, arm_state_c, host_context_reached
-
-        procedure(hess_x_type), pointer :: funptr
-        type(c_callbacks_type), target :: callbacks
-        class(*), pointer :: context, foreign_context
-        real(rp), target :: foreign_context_target
-        real(rp) :: x(n_param), hess_x(n_param)
-        integer(ip) :: error
-
-        ! assume tests pass
-        test_approx_hess_x_f_wrapper = .true.
-
-        ! inject mock C function next to the other Hessian linear transformations,
-        ! which scale by different factors, so that a wrapper calling one of them is
-        ! detected, and hand the bundle to the wrapper as its context
-        callbacks%hess_x => mock_hess_x
-        callbacks%stability_hess_x => mock_stability_hess_x
-        callbacks%approx_hess_x => mock_approx_hess_x
-        call arm_host_context_c(callbacks%host_context)
-        call arm_state_c(callbacks)
-        context => callbacks
-
-        ! get pointer to subroutine
-        funptr => approx_hess_x_f_wrapper
-
-        ! test wrapper
-        if (.not. check_hess_x_funptr(funptr, "approx_hess_x_f_wrapper", "", context, &
-                                      6.0_rp)) test_approx_hess_x_f_wrapper = .false.
-
-        ! check that the wrapper handed the host context to the C function
-        if (.not. host_context_reached("approx_hess_x_f_wrapper")) &
-            test_approx_hess_x_f_wrapper = .false.
-
-        ! check that an error of the C function is passed on
-        host_context%mock_error = 2
-        x = 1.0_rp
-        call approx_hess_x_f_wrapper(x, hess_x, error, context)
-        if (error /= 2) then
-            write(stderr, *) "test_approx_hess_x_f_wrapper failed: Did not pass on "// &
-                "the error of the C function."
-            test_approx_hess_x_f_wrapper = .false.
-        end if
-        host_context%mock_error = 0
-
-        ! a context this module did not create is reported rather than dereferenced
-        foreign_context => foreign_context_target
-        x = 1.0_rp
-        call approx_hess_x_f_wrapper(x, hess_x, error, foreign_context)
-        if (error /= 1) then
-            write(stderr, *) "test_approx_hess_x_f_wrapper failed: Did not report "// &
-                "an invalid context."
-            test_approx_hess_x_f_wrapper = .false.
-        end if
-
-    end function test_approx_hess_x_f_wrapper
 
     logical(c_bool) function test_get_extra_trial_vectors_f_wrapper() bind(C)
         !

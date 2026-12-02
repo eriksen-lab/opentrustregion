@@ -40,7 +40,6 @@ module otr_common
         procedure(project_type), pointer, nopass :: project => null()
         procedure(conv_check_type), pointer, nopass :: conv_check => null()
         procedure(hess_x_type), pointer, nopass :: stability_hess_x => null()
-        procedure(hess_x_type), pointer, nopass :: approx_hess_x => null()
         procedure(logger_type), pointer, nopass :: logger => null()
     end type
 
@@ -184,8 +183,6 @@ module otr_common
         conv_check_callback
     procedure(hess_x_type), pointer :: stability_hess_x_callback_ptr => &
         stability_hess_x_callback
-    procedure(hess_x_type), pointer :: approx_hess_x_callback_ptr => &
-        approx_hess_x_callback
     procedure(logger_type), pointer :: logger_callback_ptr => logger_callback
 
     ! density matrix evaluating functions and the response functions they return, with
@@ -361,7 +358,6 @@ contains
             host%project => stability%project
             host%logger => stability%logger
             host%stability_hess_x => solver_settings%stability_hess_x
-            host%approx_hess_x => stability%approx_hess_x
             host%conv_check => stability%conv_check
         end associate
 
@@ -397,9 +393,6 @@ contains
             if (associated(host%project) .or. provides%project) &
                 nested%project => project_callback
             nested%get_extra_trial_vectors => get_extra_trial_vectors_callback
-            nested%approx_hess_x => null()
-            if (associated(host%approx_hess_x)) &
-                nested%approx_hess_x => approx_hess_x_callback
             nested%conv_check => null()
             if (associated(host%conv_check)) nested%conv_check => conv_check_callback
             nested%logger => null()
@@ -652,28 +645,6 @@ contains
         call level%host%stability_hess_x(x, hess_x, error, level%host%context)
 
     end subroutine stability_hess_x_callback
-
-    recursive subroutine approx_hess_x_callback(x, hess_x, error, context)
-        !
-        ! this subroutine performs the host's approximate Hessian linear transformation
-        ! saved in the level of an extension object it receives as context, with the
-        ! host context of the level
-        !
-        real(rp), intent(in), target :: x(:)
-        real(rp), intent(out), target :: hess_x(:)
-        integer(ip), intent(out) :: error
-        class(*), intent(in), pointer :: context
-
-        type(extension_level_type), pointer :: level
-
-        level => extension_level(context)
-        if (.not. associated(level)) then
-            error = 1
-            return
-        end if
-        call level%host%approx_hess_x(x, hess_x, error, level%host%context)
-
-    end subroutine approx_hess_x_callback
 
     recursive subroutine logger_callback(message, context)
         !

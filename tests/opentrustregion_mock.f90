@@ -234,12 +234,6 @@ contains
                 settings%project, "stability_check_c_wrapper", " by given "// &
                 "projection subroutine", settings%context)) test_passed = .false.
         end if
-        if (associated(settings%approx_hess_x)) then
-            if (.not. check_hess_x_funptr( &
-                settings%approx_hess_x, "stability_check_c_wrapper", &
-                " by given approximate Hessian linear transformation subroutine", &
-                settings%context, 6.0_rp)) test_passed = .false.
-        end if
         if (associated(settings%get_extra_trial_vectors)) then
             if (.not. check_get_extra_trial_vectors_funptr( &
                 settings%get_extra_trial_vectors, "stability_check_c_wrapper", &

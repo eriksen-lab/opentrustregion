@@ -32,7 +32,7 @@ module opentrustregion_core
         error_gram_schmidt_lin_dep = 51, error_obj_func = 1100, &
         error_update_orbs = 1200, error_hess_x = 1300, error_precond = 1400, &
         error_conv_check = 1500, error_project = 1600, &
-        error_get_extra_trial_vectors = 1700, error_approx_hess_x = 1800
+        error_get_extra_trial_vectors = 1700
 
     ! define useful parameters
     real(rp), parameter :: numerical_zero = 1e-14_rp, precond_floor = 1e-10_rp, &
@@ -90,9 +90,6 @@ module opentrustregion_core
             "normalized real vectors of its invariant subspace are returned "// &
             "instead of eigenvectors. This is purely an artifact of using an "// &
             "asymmetric Hessian.", &
-        approx_hess_trial_vectors_warning_msg = &
-            "Approximate Hessian eigenvectors for the initial trial space did not "// &
-            "fully converge. The resulting trial vectors are still used.", &
         lin_dep_trial_vector_warning_msg = &
             "Extra trial vector is linearly dependent and is being removed.", &
         minres_max_iter_warning_msg = "MINRES: The iteration limit was reached. "// &
@@ -108,10 +105,10 @@ module opentrustregion_core
         project_warning_msg = &
             "Custom projection is provided. To optimize performance, OTR assumes "// &
             "that all other provided routines (update_orbs, hess_x, precond, "// &
-            "stability_hess_x, approx_hess_x) are already projected onto the "// &
-            "relevant orbital rotation subspace. If these routines are not "// &
-            "self-projecting, redundant rotations may contaminate the trial space "// &
-            "and cause convergence issues."
+            "stability_hess_x) are already projected onto the relevant orbital "// &
+            "rotation subspace. If these routines are not self-projecting, "// &
+            "redundant rotations may contaminate the trial space and cause "// &
+            "convergence issues."
 
     ! state of the stability check, which the stability check keeps current in the
     ! record it is given
@@ -260,7 +257,6 @@ module opentrustregion_core
         integer(ip) :: n_random_trial_vectors = -1, n_iter = 100, &
                        jacobi_davidson_start = 50
         character(len=kw_len) :: diag_solver = "davidson"
-        procedure(hess_x_type), pointer, nopass :: approx_hess_x => null()
     end type
 
     type, extends(settings_type) :: solver_settings_type
@@ -2199,13 +2195,8 @@ contains
         type(stability_settings_type), intent(in) :: settings
         integer(ip), intent(out) :: error
 
-        real(rp), parameter :: approx_hess_trial_conv = 1e-5_rp
-        integer(ip), parameter :: approx_hess_trial_extra = 3, &
-                                  approx_hess_trial_max_iter = 100
         integer(ip) :: n_param, n_total, n_extra, i
-        real(rp), allocatable :: start_space(:, :), eigvals(:), leading_block(:, :)
-        logical :: converged
-        type(stability_state_type) :: approx_hess_state
+        real(rp), allocatable :: leading_block(:, :)
 
         ! initialize error flag
         error = 0
@@ -2223,51 +2214,6 @@ contains
                 ! extra trial vectors supplied by the caller take precedence
                 call invoke_get_extra_trial_vectors(leading_block, settings, error)
                 if (error /= 0) return
-            ! check if approximate Hessian is supplied
-            else if (associated(settings%approx_hess_x)) then
-                ! extract the lowest approximate Hessian eigenvectors starting from a
-                ! random space slightly larger than the requested block since the
-                ! lowest eigenvectors emerge more reliably when a few extra directions
-                ! are carried along, at most the full space, in which the eigenpairs
-                ! are exact, and never smaller than the block, whose eigenpairs would
-                ! otherwise not all be determined
-                allocate(start_space(n_param, min(n_extra + approx_hess_trial_extra, &
-                                                  n_param)), eigvals(n_extra))
-                call generate_random_trial_vectors( &
-                    start_space, size(start_space, 2, kind=ip), settings, error)
-                call add_error_origin(error, error_stability_check, settings)
-                if (error /= 0) return
-
-                ! a projection whose range holds fewer directions than the block leaves
-                ! the start space only these, which then bound the block, since the
-                ! Davidson procedure determines no more eigenvectors than its space
-                ! holds
-                if (size(start_space, 2) < n_extra) then
-                    n_extra = size(start_space, 2, kind=ip)
-                    leading_block = leading_block(:, :n_extra)
-                end if
-
-                ! the warm start keeps a state of its own, so that its iterations stay
-                ! out of the state of the stability check and its approximate Hessian
-                ! linear transformations, which are cheap relative to the exact ones,
-                ! are not counted
-                call block_davidson( &
-                    settings%approx_hess_x, h_diag, start_space, .false., n_extra, &
-                    approx_hess_trial_max_iter, eigvals, leading_block, converged, &
-                    settings, approx_hess_state, error, res_tol=approx_hess_trial_conv)
-
-                ! the Davidson procedure reports a failing linear transformation with
-                ! the origin of the Hessian linear transformation, which here is the
-                ! approximate one
-                if (error > error_hess_x .and. error < error_hess_x + 100) &
-                    error = error - error_hess_x + error_approx_hess_x
-                call add_error_origin(error, error_stability_check, settings)
-                if (error /= 0) return
-
-                ! trial vectors remain usable even if the block did not fully converge
-                if (.not. converged) call settings%log( &
-                    approx_hess_trial_vectors_warning_msg, verbosity_warning)
-                deallocate(start_space, eigvals)
             else
                 ! unit vectors along the lowest Hessian diagonal elements
                 call lowest_h_diag_unit_vectors(h_diag, .false., leading_block)
@@ -4340,8 +4286,8 @@ module opentrustregion
         error_solver_max_iter, error_stability_check, error_stability_check_max_iter, &
         error_obj_func, error_update_orbs, error_hess_x, error_precond, &
         error_conv_check, error_project, error_get_extra_trial_vectors, &
-        error_approx_hess_x, verbosity_silent, verbosity_error, verbosity_warning, &
-        verbosity_info, verbosity_debug
+        verbosity_silent, verbosity_error, verbosity_warning, verbosity_info, &
+        verbosity_debug
 
     implicit none
 

@@ -79,7 +79,6 @@ typedef logger_fn *logger_fp;
 typedef struct {
   precond_fp precond;
   project_fp project;
-  hess_x_fp approx_hess_x;
   get_extra_trial_vectors_fp get_extra_trial_vectors;
   conv_check_fp conv_check;
   logger_fp logger;
