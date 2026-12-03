@@ -2221,6 +2221,8 @@ contains
                 ! unit vectors along the lowest Hessian diagonal elements
                 call lowest_h_diag_unit_vectors(h_diag, .false., leading_block)
             end if
+
+            ! project and orthonormalize the leading vectors
             call project_and_orthogonalize()
             if (error /= 0) return
 

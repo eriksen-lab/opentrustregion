@@ -6945,6 +6945,22 @@ contains
             end if
         end do
 
+        ! check that the error of a projection which fails for the unit vectors that
+        ! take the place of dropped extra trial vectors is reported with its origin
+        settings%get_extra_trial_vectors => mock_vanishing_extra_trial_vectors
+        settings%n_extra_trial_vectors = 2
+        settings%n_random_trial_vectors = 0
+        fault_context%n_callback_calls = 0
+        fault_context%fault_callback = fault_project
+        fault_context%fault_call = 3
+        call get_stability_trial_space(h_diag, red_space_basis, settings, error)
+        if (error /= error_project + 1) then
+            write(stderr, *) "test_get_stability_trial_space failed: Error of "// &
+                "failing projection of the unit vectors taking the place of "// &
+                "dropped extra trial vectors not reported with its origin."
+            test_get_stability_trial_space = .false.
+        end if
+
     end function test_get_stability_trial_space
 
     logical(c_bool) function test_orthogonalize_trial_vectors() bind(C)
