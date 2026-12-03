@@ -1601,17 +1601,21 @@ contains
 
     subroutine symm_mat_diag(symm_matrix, eigvals, eigvecs, settings, error)
         !
-        ! this subroutine returns eigenvalues and eigenvectors of a symmetric matrix
+        ! this subroutine returns eigenvalues and eigenvectors of a symmetric matrix,
+        ! with LAPACK's divide-and-conquer solver, whose eigenvector computation,
+        ! unlike that of the QR algorithm, is built on threaded level 3 BLAS
         !
         real(rp), intent(in) :: symm_matrix(:, :)
         class(settings_type), intent(in) :: settings
         real(rp), intent(out) :: eigvals(:), eigvecs(:, :)
         integer(ip), intent(out) :: error
 
-        integer(ip) :: n, lwork, info
+        integer(ip) :: n, lwork, liwork, info, iwork_query(1)
+        real(rp) :: work_query(1)
         real(rp), allocatable :: work(:)
+        integer(ip), allocatable :: iwork(:)
         character(len=300) :: msg
-        external :: dsyev
+        external :: dsyevd
 
         ! initialize error flag
         error = 0
@@ -1622,23 +1626,22 @@ contains
         ! copy matrix
         eigvecs = symm_matrix
 
-        ! query optimal workspace size
-        lwork = -1
-        allocate(work(1))
-        call dsyev("V", "U", n, eigvecs, n, eigvals, work, lwork, info)
-        lwork = int(work(1), kind=ip)
-        deallocate(work)
-        allocate(work(lwork))
+        ! query optimal workspace sizes
+        call dsyevd("V", "U", n, eigvecs, n, eigvals, work_query, -1_ip, iwork_query, &
+                    -1_ip, info)
+        lwork = int(work_query(1), kind=ip)
+        liwork = iwork_query(1)
+        allocate(work(lwork), iwork(liwork))
 
         ! perform eigendecomposition
-        call dsyev("V", "U", n, eigvecs, n, eigvals, work, lwork, info)
+        call dsyevd("V", "U", n, eigvecs, n, eigvals, work, lwork, iwork, liwork, info)
 
-        ! deallocate work array
-        deallocate(work)
+        ! deallocate work arrays
+        deallocate(work, iwork)
 
         ! check for successful execution
         if (info /= 0) then
-            write(msg, '(A, I0)') "Eigendecomposition failed: Error in DSYEV, "// &
+            write(msg, '(A, I0)') "Eigendecomposition failed: Error in DSYEVD, "// &
                 "info = ", info
             call settings%log(msg, verbosity_error, .true.)
             error = 1
@@ -2195,7 +2198,7 @@ contains
         type(stability_settings_type), intent(in) :: settings
         integer(ip), intent(out) :: error
 
-        integer(ip) :: n_param, n_total, n_extra, i
+        integer(ip) :: n_param, n_total, n_requested, n_extra
         real(rp), allocatable :: leading_block(:, :)
 
         ! initialize error flag
@@ -2205,10 +2208,10 @@ contains
         n_param = size(h_diag)
 
         ! number of extra trial vectors requested
-        n_extra = max(min(settings%n_extra_trial_vectors, n_param), 0_ip)
+        n_requested = max(min(settings%n_extra_trial_vectors, n_param), 0_ip)
 
-        allocate(leading_block(n_param, n_extra))
-        if (n_extra > 0) then
+        allocate(leading_block(n_param, n_requested))
+        if (n_requested > 0) then
             ! check if extra trial vectors are supplied
             if (associated(settings%get_extra_trial_vectors)) then
                 ! extra trial vectors supplied by the caller take precedence
@@ -2219,28 +2222,33 @@ contains
                 call lowest_h_diag_unit_vectors(h_diag, .false., leading_block)
             end if
 
-            ! project the extra trial vectors, which the caller does not have to project
-            if (associated(settings%project)) then
-                do i = 1, n_extra
-                    call invoke_project(leading_block(:, i), settings, error)
-                    if (error /= 0) return
-                end do
-            end if
-
-            ! orthonormalize the whole leading block, dropping vanishing and linearly
-            ! dependent vectors
-            call orthogonalize_trial_vectors(leading_block, settings, error)
-            call add_error_origin(error, error_stability_check, settings)
+            ! project and orthonormalize the leading vectors
+            call project_and_orthogonalize()
             if (error /= 0) return
-            n_extra = size(leading_block, 2)
+
+            ! the Davidson iterations need something to start from, so when every
+            ! supplied extra trial vector was dropped and no random trial vectors are
+            ! requested, as for a single parameter, for which their number is reduced
+            ! to none, the unit vectors along the lowest Hessian diagonal elements take
+            ! the place of the supplied ones
+            if (size(leading_block, 2) == 0 .and. &
+                settings%n_random_trial_vectors == 0 .and. &
+                associated(settings%get_extra_trial_vectors)) then
+                deallocate(leading_block)
+                allocate(leading_block(n_param, n_requested))
+                call lowest_h_diag_unit_vectors(h_diag, .false., leading_block)
+                call project_and_orthogonalize()
+                if (error /= 0) return
+            end if
         end if
+        n_extra = size(leading_block, 2)
 
         ! the trial space holds the leading vectors that survived plus the requested
         ! random ones
         n_total = min(n_extra + settings%n_random_trial_vectors, n_param)
 
-        ! the Davidson iterations need something to start from, which the checks above
-        ! no longer guarantee once every leading vector has been dropped
+        ! the projection can still drop every leading vector, which leaves the Davidson
+        ! iterations nothing to start from without random trial vectors
         if (n_total == 0) then
             call settings%log("All extra trial vectors were dropped and no random "// &
                               "trial vectors are requested, leaving no trial space "// &
@@ -2257,6 +2265,30 @@ contains
         call generate_random_trial_vectors(red_space_basis, n_total - n_extra, &
                                            settings, error)
         call add_error_origin(error, error_stability_check, settings)
+
+    contains
+
+        subroutine project_and_orthogonalize()
+            !
+            ! this subroutine projects the leading block, which the caller does not
+            ! have to project, and orthonormalizes it, dropping vanishing and linearly
+            ! dependent vectors
+            !
+            integer(ip) :: i_vector
+
+            ! project the leading vectors
+            if (associated(settings%project)) then
+                do i_vector = 1, size(leading_block, 2, kind=ip)
+                    call invoke_project(leading_block(:, i_vector), settings, error)
+                    if (error /= 0) return
+                end do
+            end if
+
+            ! orthonormalize the whole leading block
+            call orthogonalize_trial_vectors(leading_block, settings, error)
+            call add_error_origin(error, error_stability_check, settings)
+
+        end subroutine project_and_orthogonalize
 
     end subroutine get_stability_trial_space
 

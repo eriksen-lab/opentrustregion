@@ -6778,10 +6778,11 @@ contains
                                         get_stability_trial_space, &
                                         error_get_extra_trial_vectors, error_project
 
-        character(len=*), parameter :: case_names(4) = [ &
-            character(len=30) :: "Hessian diagonal leading block", "supplied extra "// &
-            "trial vectors", "no extra trial vectors", "vanishing extra trial vectors"]
-        integer(ip), parameter :: n_trial_ref(4) = [3_ip, n_param, 2_ip, 1_ip]
+        character(len=*), parameter :: case_names(5) = &
+            [character(len=30) :: "Hessian diagonal leading block", &
+             "supplied extra trial vectors", "no extra trial vectors", &
+             "vanishing extra trial vectors", "fallback to unit vectors"]
+        integer(ip), parameter :: n_trial_ref(5) = [3_ip, n_param, 2_ip, 1_ip, 2_ip]
 
         type(stability_settings_type) :: settings
         real(rp) :: h_diag(n_param), h_diag_copy(n_param), projected_extra(n_param)
@@ -6829,6 +6830,13 @@ contains
                 settings%n_extra_trial_vectors = 2
                 settings%n_random_trial_vectors = 1
                 settings%get_extra_trial_vectors => mock_vanishing_extra_trial_vectors
+            case (5)
+                ! supply extra trial vectors which all vanish and request no random
+                ! trial vectors, so that the unit vectors along the lowest Hessian
+                ! diagonal elements take their place
+                settings%n_extra_trial_vectors = 2
+                settings%n_random_trial_vectors = 0
+                settings%get_extra_trial_vectors => mock_vanishing_extra_trial_vectors
             end select
 
             ! generate trial space and check its size and orthonormality
@@ -6857,7 +6865,7 @@ contains
             ! the leading vectors are the unit vectors along the lowest Hessian
             ! diagonal elements or along the supplied extra trial vectors, up to their
             ! sign
-            if (any(i_case == [1, 2])) then
+            if (any(i_case == [1, 2, 5])) then
                 leading_idx = merge([1_ip, 2_ip], ref_idx, i_case == 2)
                 if (.not. all(is_close( &
                     abs([(red_space_basis(leading_idx(i), i), i=1, 2)]), 1.0_rp))) then
@@ -6870,10 +6878,12 @@ contains
 
         end do
 
-        ! with no random trial vectors requested either, dropping every extra trial
-        ! vector leaves nothing to start the Davidson iterations from, which returns an
-        ! error and prints an error message
+        ! with no random trial vectors requested either, a projection which also
+        ! removes the unit vectors that take the place of the dropped extra trial
+        ! vectors leaves nothing to start the Davidson iterations from, which returns
+        ! an error and prints an error message
         settings%get_extra_trial_vectors => mock_vanishing_extra_trial_vectors
+        settings%project => vanishing_project
         settings%n_extra_trial_vectors = 2
         settings%n_random_trial_vectors = 0
         call setup_error_logging(settings, context)
@@ -6934,6 +6944,22 @@ contains
                 test_get_stability_trial_space = .false.
             end if
         end do
+
+        ! check that the error of a projection which fails for the unit vectors that
+        ! take the place of dropped extra trial vectors is reported with its origin
+        settings%get_extra_trial_vectors => mock_vanishing_extra_trial_vectors
+        settings%n_extra_trial_vectors = 2
+        settings%n_random_trial_vectors = 0
+        fault_context%n_callback_calls = 0
+        fault_context%fault_callback = fault_project
+        fault_context%fault_call = 3
+        call get_stability_trial_space(h_diag, red_space_basis, settings, error)
+        if (error /= error_project + 1) then
+            write(stderr, *) "test_get_stability_trial_space failed: Error of "// &
+                "failing projection of the unit vectors taking the place of "// &
+                "dropped extra trial vectors not reported with its origin."
+            test_get_stability_trial_space = .false.
+        end if
 
     end function test_get_stability_trial_space
 
