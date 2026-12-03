@@ -35,11 +35,11 @@ module opentrustregion_core
         error_get_extra_trial_vectors = 1700
 
     ! define useful parameters
-    real(rp), parameter :: numerical_zero = 1e-14_rp, precond_floor = 1e-10_rp, &
-                           hess_symm_thres = 1e-12_rp, residual_norm_floor = 1e-12_rp, &
-                           level_shift_local_thres = 1e-12_rp, &
-                           newton_eigval_thresh = -1e-5_rp, &
-                           func_resolution_safety_factor = 1e2_rp
+    real(rp), parameter :: &
+        numerical_zero = 1e-14_rp, precond_floor = 1e-10_rp, &
+        hess_symm_thres = 1e-12_rp, residual_norm_floor = 1e-12_rp, &
+        level_shift_local_thres = 1e-12_rp, newton_eigval_thresh = -1e-5_rp, &
+        func_resolution_safety_factor = 1e2_rp, secant_asymm_thres = 1e-1_rp
 
     ! define verbosity levels
     integer(ip), parameter :: verbosity_silent = 0, verbosity_error = 1, &
@@ -293,10 +293,11 @@ contains
         class(solver_settings_type), intent(in), optional :: settings
         type(solver_state_type), intent(out), target, optional :: state
 
-        real(rp) :: func, grad_norm, grad_rms, mu, n_kappa, kappa_norm, last_grad_norm
-        real(rp), allocatable :: kappa(:), grad(:), h_diag(:)
+        real(rp) :: func, grad_norm, grad_rms, mu, n_kappa, kappa_norm, pred_func_diff
+        real(rp), allocatable :: kappa(:), grad(:), h_diag(:), last_grad(:), &
+                                 last_step(:), last_grad_diff(:)
         logical :: macro_converged, stable, conv_check_passed, local_region, &
-                   unresolved_step
+                   unresolved_step, last_step_unresolved
         integer(ip) :: imacro
         character(len=300) :: msg
         procedure(hess_x_type), pointer :: hess_x_funptr
@@ -336,9 +337,9 @@ contains
         stable = .true.
 
         ! no step whose function change can not be resolved has been taken yet, so
-        ! there is no gradient norm such a step has to lower either
+        ! there is no gradient change of such a step to judge the next one by either
         unresolved_step = .false.
-        last_grad_norm = huge(1.0_rp)
+        last_step_unresolved = .false.
 
         ! initialize random number generator
         call init_rng(local_settings%seed)
@@ -365,7 +366,8 @@ contains
         call local_settings%log(repeat("-", 109), verbosity_info)
 
         ! allocate arrays
-        allocate(kappa(n_param), grad(n_param), h_diag(n_param))
+        allocate(kappa(n_param), grad(n_param), h_diag(n_param), last_grad(n_param), &
+                 last_step(n_param), last_grad_diff(n_param))
 
         ! initialize orbital rotation matrix
         kappa = 0.0_rp
@@ -391,13 +393,12 @@ contains
                 if (grad_norm <= 0.0_rp) current_state%max_precision_reached = .true.
 
                 ! a step whose function change can not be resolved is judged by the
-                ! gradient instead, so that no further progress can be resolved once
-                ! the gradient norm does not decrease along such a step
-                if (unresolved_step .and. grad_norm >= last_grad_norm) then
-                    call local_settings%log(function_unchanged_warning_msg, &
-                                            verbosity_warning)
-                    current_state%max_precision_reached = .true.
-                end if
+                ! gradients at both of its ends
+                if (unresolved_step) call judge_unresolved_step( &
+                    kappa, kappa_norm, last_grad, grad, pred_func_diff, &
+                    last_step_unresolved, local_settings, current_state, last_step, &
+                    last_grad_diff)
+                last_step_unresolved = unresolved_step
                 unresolved_step = .false.
 
                 ! update the state with the current point, whose row is printed below
@@ -475,16 +476,16 @@ contains
             ! iteration since its step would never be evaluated
             if (imacro == local_settings%n_macro) exit
 
-            ! remember the gradient norm of the point the step leaves, which judges a
+            ! remember the gradient of the point the step leaves, whose change judges a
             ! step whose function change can not be resolved
-            last_grad_norm = grad_norm
+            last_grad = grad
 
             if (string_in("davidson", local_settings%subsystem_solver)) then
                 ! solve trust region subproblem with (Jacobi-)Davidson
-                call level_shifted_davidson(func, grad, grad_norm, h_diag, n_param, &
-                                            obj_func, hess_x_funptr, local_settings, &
-                                            local_region, current_state, kappa, &
-                                            kappa_norm, mu, unresolved_step, error)
+                call level_shifted_davidson( &
+                    func, grad, grad_norm, h_diag, n_param, obj_func, hess_x_funptr, &
+                    local_settings, local_region, current_state, kappa, kappa_norm, &
+                    mu, pred_func_diff, unresolved_step, error)
                 call add_error_origin(error, error_solver, local_settings)
                 if (error /= 0) return
 
@@ -497,8 +498,8 @@ contains
                 ! solve trust region subproblem with truncated conjugate gradient
                 call truncated_conjugate_gradient( &
                     func, grad, h_diag, n_param, obj_func, hess_x_funptr, &
-                    local_settings, current_state, kappa, kappa_norm, unresolved_step, &
-                    error)
+                    local_settings, current_state, kappa, kappa_norm, pred_func_diff, &
+                    unresolved_step, error)
                 call add_error_origin(error, error_solver, local_settings)
                 if (error /= 0) return
             end if
@@ -528,7 +529,7 @@ contains
         end do
 
         ! deallocate arrays
-        deallocate(kappa, grad, h_diag)
+        deallocate(kappa, grad, h_diag, last_grad, last_step, last_grad_diff)
 
         ! stop if no convergence
         if (.not. macro_converged) then
@@ -3021,9 +3022,10 @@ contains
 
     end subroutine split_string_by_space
 
-    subroutine level_shifted_davidson( &
-        func, grad, grad_norm, h_diag, n_param, obj_func, hess_x_funptr, settings, &
-        local_region, state, solution, solution_norm, mu, unresolved_step, error)
+    subroutine level_shifted_davidson(func, grad, grad_norm, h_diag, n_param, &
+                                      obj_func, hess_x_funptr, settings, local_region, &
+                                      state, solution, solution_norm, mu, &
+                                      pred_func_diff, unresolved_step, error)
         !
         ! this subroutine performs level-shifted (Jacobi-)Davidson to solve the trust
         ! region subproblem
@@ -3035,7 +3037,7 @@ contains
         type(solver_settings_type), intent(in) :: settings
         logical, intent(in) :: local_region
         type(solver_state_type), intent(inout), target :: state
-        real(rp), intent(out) :: solution(:), solution_norm, mu
+        real(rp), intent(out) :: solution(:), solution_norm, mu, pred_func_diff
         logical, intent(out) :: unresolved_step
         integer(ip), intent(out) :: error
 
@@ -3057,11 +3059,12 @@ contains
         ! initialize error flag
         error = 0
 
-        ! no micro iterations yet, and the residual of the vanishing solution is the
-        ! gradient
+        ! no micro iterations yet, the residual of the vanishing solution is the
+        ! gradient, and the predicted function change of a step that is never evaluated
         state%micro_iteration = 0
         state%jacobi_davidson_iteration = 0
         state%relative_residual = 1.0_rp
+        pred_func_diff = 0.0_rp
 
         ! solve the subproblem for a gradient perturbed by a small random vector, which
         ! keeps the solution from remaining exactly within the symmetry subspace of the
@@ -3276,10 +3279,11 @@ contains
             ! trust region is always Euclidean, so this norm must be computed here
             ! explicitly rather than reused from solution_norm, which is only set
             ! once after this loop exits
+            pred_func_diff = ddot(n_param, solution, 1_ip, &
+                                  perturbed_grad + 0.5_rp * h_solution, 1_ip)
             accept_step = accept_trust_region_step( &
-                dnrm2(n_param, solution, 1_ip), func, new_func - func, &
-                ddot(n_param, solution, 1_ip, perturbed_grad + 0.5_rp * h_solution, &
-                     1_ip), micro_converged, settings, state, unresolved_step, error)
+                dnrm2(n_param, solution, 1_ip), func, new_func - func, pred_func_diff, &
+                micro_converged, settings, state, unresolved_step, error)
             if (error /= 0) return
             if (state%max_precision_reached) exit
 
@@ -3307,9 +3311,9 @@ contains
 
     end subroutine level_shifted_davidson
 
-    subroutine truncated_conjugate_gradient(func, grad, h_diag, n_param, obj_func, &
-                                            hess_x_funptr, settings, state, solution, &
-                                            solution_norm, unresolved_step, error)
+    subroutine truncated_conjugate_gradient( &
+        func, grad, h_diag, n_param, obj_func, hess_x_funptr, settings, state, &
+        solution, solution_norm, pred_func_diff, unresolved_step, error)
         !
         ! this subroutine performs truncated conjugate gradient to solve the trust
         ! region subproblem
@@ -3320,7 +3324,7 @@ contains
         procedure(hess_x_type), pointer, intent(in) :: hess_x_funptr
         type(solver_settings_type), intent(in) :: settings
         type(solver_state_type), intent(inout), target :: state
-        real(rp), intent(out) :: solution(:), solution_norm
+        real(rp), intent(out) :: solution(:), solution_norm, pred_func_diff
         logical, intent(out) :: unresolved_step
         integer(ip), intent(out) :: error
 
@@ -3340,9 +3344,11 @@ contains
         ! initialize error flag
         error = 0
 
-        ! no micro iterations yet
+        ! no micro iterations yet, and the predicted function change of a step that is
+        ! never evaluated
         state%micro_iteration = 0
         state%jacobi_davidson_iteration = 0
+        pred_func_diff = 0.0_rp
 
         ! perturb the gradient, if it is perturbed, by a random vector whose relative
         ! size is the reduction factor of the local region, which keeps the solution
@@ -3504,9 +3510,10 @@ contains
                     sqrt(ddot(n_param, solution, 1_ip, precond_solution, 1_ip))
 
                 ! decide whether to accept step and modify trust radius
+                pred_func_diff = &
+                    ddot(n_param, solution, 1_ip, grad + 0.5_rp * h_solution, 1_ip)
                 accept_step = accept_trust_region_step( &
-                    solution_norm, func, new_func - func, &
-                    ddot(n_param, solution, 1_ip, grad + 0.5_rp * h_solution, 1_ip), &
+                    solution_norm, func, new_func - func, pred_func_diff, &
                     micro_converged, settings, state, unresolved_step, error)
                 if (error /= 0) return
                 if (accept_step .or. state%max_precision_reached) exit
@@ -3629,7 +3636,8 @@ contains
         ! a step whose actual and predicted function changes can both not be resolved
         ! relative to the function value is taken with the trust radius unchanged,
         ! since the ratio of the two is only rounding noise, and judged by the gradient
-        ! at the new point instead
+        ! at the new point instead; taking it raises the function value by no more than
+        ! its resolution and keeps the progress the step makes where the model fails
         func_resolution = func_resolution_safety_factor * abs(func) * epsilon(1.0_rp)
         if (abs(actual_func_diff) <= func_resolution .and. &
             abs(pred_func_diff) <= func_resolution) then
@@ -3650,11 +3658,13 @@ contains
                          ieee_is_finite(pred_func_diff)
         if (.not. micro_converged .or. pred_func_diff >= 0.0_rp .or. &
             actual_func_diff >= 0.0_rp .or. .not. finite_changes) then
-            ! a rejected step whose predicted function change can not be resolved can
-            ! not be improved by a smaller trust radius, as when the objective function
-            ! and the orbital update disagree by more than the resolution, so the step
-            ! is not taken and maximum precision is reached, unless the objective
-            ! function is not finite even at such a short step, which is an error
+            ! a rejected step whose actual function change can be resolved but whose
+            ! predicted change can not shows a model that is wrong over the step, whose
+            ! error shrinks with the step, so the step is retried at half its length;
+            ! a step no longer than sqrt(eps), along which a curvature error of order
+            ! one changes the function by at most eps / 2, is not taken and maximum
+            ! precision is reached instead, and an actual change that is not finite
+            ! is an error
             if (abs(pred_func_diff) <= func_resolution) then
                 if (.not. finite_changes) then
                     call settings%log("Objective function returned a value that is "// &
@@ -3663,8 +3673,15 @@ contains
                     accept_trust_region_step = .false.
                     return
                 end if
-                call settings%log(function_unchanged_warning_msg, verbosity_warning)
-                state%max_precision_reached = .true.
+                if (min(state%trust_radius, solution_norm) <= sqrt(epsilon(1.0_rp))) &
+                    then
+                    call settings%log(function_unchanged_warning_msg, verbosity_warning)
+                    state%max_precision_reached = .true.
+                    accept_trust_region_step = .false.
+                    return
+                end if
+                state%trust_radius = trust_radius_shrink_factor * &
+                                     min(state%trust_radius, solution_norm)
                 accept_trust_region_step = .false.
                 return
             end if
@@ -3685,6 +3702,108 @@ contains
         end if
 
     end function accept_trust_region_step
+
+    logical function gradient_changes_are_noise(step, last_step, grad_diff, &
+                                                last_grad_diff) result(noise)
+        !
+        ! this function checks whether the gradient changes of two consecutive steps
+        ! are rounding noise: a symmetric Hessian makes s_k^T y_(k-1) = s_(k-1)^T y_k
+        ! up to terms of third order in the steps, which are negligible for steps no
+        ! longer than sqrt(eps), so that a difference beyond a fraction of what random
+        ! gradient changes would give, (|s_k| |y_(k-1)| + |s_(k-1)| |y_k|) / sqrt(n),
+        ! is noise; longer steps are not judged, since these terms can break the
+        ! symmetry there too
+        !
+        real(rp), intent(in) :: step(:), last_step(:), grad_diff(:), last_grad_diff(:)
+
+        integer(ip) :: n
+        real(rp) :: step_norm, last_step_norm, step_last_grad_diff, &
+                    last_step_grad_diff, bound
+        real(rp), external :: ddot, dnrm2
+
+        n = size(step, kind=ip)
+        step_norm = dnrm2(n, step, 1_ip)
+        last_step_norm = dnrm2(n, last_step, 1_ip)
+
+        ! only steps no longer than sqrt(eps) are judged
+        if (max(step_norm, last_step_norm) > sqrt(epsilon(1.0_rp))) then
+            noise = .false.
+            return
+        end if
+
+        ! compare the asymmetry with what random gradient changes would give
+        step_last_grad_diff = ddot(n, step, 1_ip, last_grad_diff, 1_ip)
+        last_step_grad_diff = ddot(n, last_step, 1_ip, grad_diff, 1_ip)
+        bound = secant_asymm_thres * (step_norm * dnrm2(n, last_grad_diff, 1_ip) + &
+                                      last_step_norm * dnrm2(n, grad_diff, 1_ip)) / &
+                sqrt(real(n, kind=rp))
+        noise = abs(step_last_grad_diff - last_step_grad_diff) >= bound
+
+    end function gradient_changes_are_noise
+
+    subroutine judge_unresolved_step(step, step_norm, last_grad, grad, pred_func_diff, &
+                                     last_step_unresolved, settings, state, last_step, &
+                                     last_grad_diff)
+        !
+        ! this subroutine judges a step whose function change can not be resolved by
+        ! the gradients at both of its ends: maximum precision is reached once the
+        ! gradient changes of two consecutive such steps are rounding noise, and
+        ! otherwise the trust radius is modified after a resolved step, with the
+        ! function change estimated by the trapezoidal rule, which is exact up to third
+        ! order in the step, as in the approximate Wolfe conditions of Hager and Zhang
+        ! (SIAM J. Optim. 16, 170 (2005)); since the step is already taken, a model
+        ! that fails over it shrinks the trust radius below the step; the step and its
+        ! gradient change are kept to judge the next such step by
+        !
+        real(rp), intent(in) :: step(:), step_norm, last_grad(:), grad(:), &
+                                pred_func_diff
+        logical, intent(in) :: last_step_unresolved
+        type(solver_settings_type), intent(in) :: settings
+        type(solver_state_type), intent(inout) :: state
+        real(rp), intent(inout) :: last_step(:), last_grad_diff(:)
+
+        real(rp), allocatable :: grad_diff(:)
+        real(rp) :: est_func_diff, ratio
+        real(rp), external :: ddot
+
+        ! gradient change of the step
+        grad_diff = grad - last_grad
+
+        ! maximum precision is reached once the gradient changes of this step and of
+        ! the previous one, if its function change could not be resolved either, are
+        ! rounding noise
+        if (last_step_unresolved) then
+            if (gradient_changes_are_noise(step, last_step, grad_diff, &
+                                           last_grad_diff)) then
+                call settings%log(function_unchanged_warning_msg, verbosity_warning)
+                state%max_precision_reached = .true.
+            end if
+        end if
+
+        ! otherwise, estimate the function change from the gradients at both ends of
+        ! the step, a step that is not predicted to decrease the function value or
+        ! whose estimated change falls short of the predicted decrease shows a model
+        ! that is wrong over the step, and a step on the trust region boundary whose
+        ! estimated change exceeds the predicted one is potentially too short
+        if (.not. state%max_precision_reached) then
+            est_func_diff = &
+                0.5_rp * ddot(size(step, kind=ip), step, 1_ip, last_grad + grad, 1_ip)
+            ratio = 0.0_rp
+            if (pred_func_diff < 0.0_rp) ratio = est_func_diff / pred_func_diff
+            if (ratio < trust_radius_shrink_ratio) then
+                state%trust_radius = trust_radius_shrink_factor * &
+                                     min(state%trust_radius, step_norm)
+            else if (ratio > trust_radius_expand_ratio .and. &
+                     step_norm >= 0.99_rp * state%trust_radius) then
+                state%trust_radius = trust_radius_expand_factor * state%trust_radius
+            end if
+        end if
+
+        ! keep the step and its gradient change to judge the next such step by
+        last_step = step
+        last_grad_diff = grad_diff
+
+    end subroutine judge_unresolved_step
 
     subroutine init_defaults(settings)
         !
