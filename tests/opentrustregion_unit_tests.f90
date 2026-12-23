@@ -2357,23 +2357,28 @@ contains
         real(rp), intent(out) :: eigvals(:), eigvecs(:, :)
 
         integer(ip) :: n, lwork, info
+        real(rp) :: vecs(size(matrix, 1), size(matrix, 1)), vals(size(matrix, 1))
         real(rp), allocatable :: work(:)
         external :: dsyev
 
+        ! diagonalize a contiguous copy, since the arguments may be array sections,
+        ! which LAPACK would otherwise receive through array temporaries
         n = size(matrix, 1)
-        eigvecs = matrix
+        vecs = matrix
 
         ! query optimal workspace size
         lwork = -1
         allocate(work(1))
-        call dsyev("V", "U", n, eigvecs, n, eigvals, work, lwork, info)
+        call dsyev("V", "U", n, vecs, n, vals, work, lwork, info)
         lwork = int(work(1), kind=ip)
         deallocate(work)
         allocate(work(lwork))
 
         ! perform eigendecomposition
-        call dsyev("V", "U", n, eigvecs, n, eigvals, work, lwork, info)
+        call dsyev("V", "U", n, vecs, n, vals, work, lwork, info)
         deallocate(work)
+        eigvals = vals
+        eigvecs = vecs
 
     end subroutine ref_symm_mat_diag
 
@@ -5746,7 +5751,7 @@ contains
             test_mat_diag = .false.
         end if
         if (.not. is_at_most(norm2(matmul(matrix, right_eigvecs) - right_eigvecs * &
-                                   spread(eigvals%re, 1, n_param)), tol) .or. &
+                                   spread(real(eigvals), 1, n_param)), tol) .or. &
             .not. all(is_close(left_eigvecs, right_eigvecs, 0.0_rp))) then
             write(stderr, *) "test_mat_diag failed: Incorrect eigenvectors for "// &
                 "symmetric matrix."
@@ -5773,7 +5778,7 @@ contains
             end if
         end do
         if (.not. is_at_most(norm2(matmul(matrix, right_eigvecs) - right_eigvecs * &
-                                   spread(eigvals%re, 1, n_param)), tol)) then
+                                   spread(real(eigvals), 1, n_param)), tol)) then
             write(stderr, *) "test_mat_diag failed: Incorrect right eigenvectors "// &
                 "for general matrix."
             test_mat_diag = .false.
