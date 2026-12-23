@@ -288,7 +288,7 @@ contains
         character(len=*), intent(in) :: test_name
         type(extension_holder_type), intent(in), target :: holder
         type(solver_state_type_c), intent(in), target :: state_c
-        type(c_funptr), intent(in) :: update_orbs_c_funptr, obj_func_c_funptr
+        type(c_funptr), intent(in), value :: update_orbs_c_funptr, obj_func_c_funptr
         type(solver_settings_type_c), intent(in) :: solver_settings_c
         character(len=*), intent(in), optional :: case_name
         logical :: test_passed

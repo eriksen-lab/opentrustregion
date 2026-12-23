@@ -254,10 +254,10 @@ contains
         use otr_density_qn_c_interface, only: density_qn_evaluate_dm_c_type
         use otr_common_test_reference, only: n_ao, request_label, shell_names
 
-        type(c_funptr), intent(in) :: evaluate_dm_c_funptr
+        type(c_funptr), intent(in), value :: evaluate_dm_c_funptr
         integer(ip), intent(in) :: n_particle
         character(len=*), intent(in) :: test_name, message
-        type(c_ptr), intent(in) :: context_c
+        type(c_ptr), intent(in), value :: context_c
         logical :: test_passed
 
         procedure(density_qn_evaluate_dm_c_type), pointer :: evaluate_dm_funptr
