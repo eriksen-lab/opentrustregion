@@ -302,14 +302,16 @@ contains
         !
         use otr_oao, only: oao_type
         use otr_oao_test_reference, only: n_param
-        use otr_common_test_reference, only: n_ao, n_particle
-        use otr_common_unit_tests, only: generate_random_orthogonal_matrix
+        use otr_common_test_reference, only: n_ao, n_occ, n_particle
+        use otr_common_unit_tests, only: generate_random_orthogonal_matrix, &
+                                         generate_random_density_matrix
 
         logical, intent(in) :: to_eigenbasis
         logical :: passed
 
         type(oao_type) :: oao
-        real(rp) :: eigvecs(n_ao, n_ao, n_particle), vector(n_param), rotated(n_param)
+        real(rp) :: eigvecs(n_ao, n_ao, n_particle), dm_oao(n_ao, n_ao, n_particle), &
+                    vector(n_param), rotated(n_param), expected(n_param)
         integer(ip) :: j
         character(len=:), allocatable :: test_name
 
@@ -318,9 +320,11 @@ contains
         test_name = trim(merge("test_rotate_to_hess_eigenbasis_oao  ", &
                                "test_rotate_from_hess_eigenbasis_oao", to_eigenbasis))
 
-        ! generate random orthogonal eigenvectors for every particle channel
+        ! generate random orthogonal eigenvectors and a random density matrix for every
+        ! particle channel
         do j = 1, n_particle
             eigvecs(:, :, j) = generate_random_orthogonal_matrix(n_ao)
+            dm_oao(:, :, j) = generate_random_density_matrix(n_ao, n_occ(j))
         end do
         call random_number(vector)
 
@@ -329,6 +333,7 @@ contains
         oao%n_particle = n_particle
         oao%n_param = n_param
         oao%hess_eigvecs = eigvecs
+        oao%dm_oao = dm_oao
 
         ! call routine and determine if the rotation matches
         if (to_eigenbasis) then
@@ -343,16 +348,21 @@ contains
         end if
 
         ! call routine for the diagonal approximation of the static part, whose
-        ! eigenbasis is the OAO basis, and determine if the vector is returned unchanged
+        ! eigenbasis is the OAO basis, and determine if the vector is returned
+        ! unchanged into the eigenbasis and projected onto the occupied-virtual and
+        ! virtual-occupied subspace out of it
         oao%settings%static_hess_eigen = "diagonal"
         if (to_eigenbasis) then
             rotated = oao%rotate_to_hess_eigenbasis(vector)
+            expected = vector
         else
             rotated = oao%rotate_from_hess_eigenbasis(vector)
+            expected = ref_pack_add_transpose(ref_project_ov(ref_unpack_asymm( &
+                vector, n_particle, n_ao), dm_oao), 1.0_rp, -1.0_rp, n_param)
         end if
-        if (.not. is_at_most(norm2(rotated - vector), 0.0_rp)) then
+        if (.not. is_at_most(norm2(rotated - expected), tol)) then
             write(stderr, *) test_name// &
-                " failed: Vector changed for the diagonal approximation."
+                " failed: Incorrect vector for the diagonal approximation."
             passed = .false.
         end if
 
@@ -2312,7 +2322,9 @@ contains
     logical(c_bool) function test_rotate_from_hess_eigenbasis_oao() bind(C)
         !
         ! this function tests the function which rotates a packed antisymmetric vector
-        ! out of the eigenbasis of the static part of the Hessian for the OAO basis
+        ! out of the eigenbasis of the static part of the Hessian for the OAO basis or,
+        ! for its diagonal approximation, projects it onto the occupied-virtual and
+        ! virtual-occupied subspace
         !
         test_rotate_from_hess_eigenbasis_oao = check_rotate_hess_eigenbasis_oao(.false.)
 
@@ -2528,8 +2540,10 @@ contains
         ref_idx = [1_ip, 3_ip]
 
         ! call routine and determine if the unit vectors at the expected packed
-        ! indices, ordered by increasing Hessian diagonal element, are returned and the
-        ! trailing slot vanishes
+        ! indices, ordered by increasing Hessian diagonal element, are returned
+        ! projected onto the occupied-virtual and virtual-occupied subspace of the
+        ! density matrix, as every vector out of the eigenbasis of the diagonal
+        ! approximation, and the trailing slot vanishes
         allocate(trial_vectors(oao%n_param, size(ref_idx) + 1), &
                  unit_vector(oao%n_param))
         call oao%get_extra_trial_vectors(trial_vectors, error, level_context(oao, 1_ip))
@@ -2541,6 +2555,8 @@ contains
         do i = 1, size(ref_idx, kind=ip)
             unit_vector = 0.0_rp
             unit_vector(ref_idx(i)) = 1.0_rp
+            unit_vector = ref_pack_add_transpose(ref_project_ov(ref_unpack_asymm( &
+                unit_vector, 1_ip, n_ao), oao%dm_oao), 1.0_rp, -1.0_rp, oao%n_param)
             if (.not. is_at_most(norm2(trial_vectors(:, i) - unit_vector), tol)) then
                 write(stderr, *) "test_get_extra_trial_vectors_oao failed: "// &
                     "Incorrect extra trial vector for the diagonal approximation."

@@ -2966,52 +2966,83 @@ contains
 
     contains
 
-        subroutine check_inv_hess_x_density_qn(hess, vector, mu, case_name, passed)
+        subroutine check_inv_hess_x_density_qn(hess, vector, mu, case_name, passed, &
+                                               dm_oao)
             !
             ! this subroutine checks the exact-inverse of the density QN Woodbury
             ! preconditioner against a reference Hessian by applying the reference (B -
             ! mu*I) to the preconditioned vector which has to recover the vector, both
-            ! with and without the level shift
+            ! with and without the level shift, or, given the density matrix of an OAO
+            ! basis with the diagonal approximation of the static part, whose result is
+            ! projected onto the occupied-virtual and virtual-occupied subspace, by
+            ! comparing it with the projected solution of the reference
             !
+            use otr_oao_unit_tests, only: ref_unpack_asymm, ref_project_ov, &
+                                          ref_pack_add_transpose
+
             real(rp), intent(in) :: hess(:, :), vector(:), mu
             character(len=*), intent(in) :: case_name
             logical, intent(inout) :: passed
+            real(rp), intent(in), optional :: dm_oao(:, :, :)
 
-            real(rp), allocatable :: actual(:)
-            integer(ip) :: error
+            real(rp), allocatable :: actual(:), shifted(:, :), solution(:, :)
+            integer(ip), allocatable :: ipiv(:)
+            integer(ip) :: error, n, i_shift, j, info
+            real(rp) :: shift
+            logical :: matches
+            character(len=:), allocatable :: entry_point
+            external :: dgesv
 
-            allocate(actual(size(vector)))
+            n = size(vector, kind=ip)
+            allocate(actual(n), ipiv(n))
 
-            ! shifted entry point: applying the reference (B - mu*I) to the
-            ! preconditioned vector has to recover the vector
-            call density_qn%inv_hess_x(vector, actual, error, mu)
-            if (error /= 0) then
-                write(stderr, *) "test_inv_hess_x_density_qn failed: Shifted "// &
-                    "inverse produced error for the "//case_name//" case."
-                passed = .false.
-            end if
-            if (.not. is_at_most(norm2(matmul(hess, actual) - mu * actual - vector), &
-                                 tol * (1.0_rp + norm2(hess) * norm2(actual)))) then
-                write(stderr, *) "test_inv_hess_x_density_qn failed: Shifted "// &
-                    "inverse is not inverse of shifted reference Hessian for the "// &
-                    case_name//" case."
-                passed = .false.
-            end if
+            ! check the shifted entry point against the reference shifted by the level
+            ! shift and the unshifted one against the reference itself
+            do i_shift = 1, 2
+                if (i_shift == 1) then
+                    shift = mu
+                    entry_point = "shifted"
+                    call density_qn%inv_hess_x(vector, actual, error, mu)
+                else
+                    shift = 0.0_rp
+                    entry_point = "unshifted"
+                    call density_qn%inv_hess_x(vector, actual, error)
+                end if
+                if (error /= 0) then
+                    write(stderr, *) "test_inv_hess_x_density_qn failed: The "// &
+                        entry_point//" inverse produced error for the "//case_name// &
+                        " case."
+                    passed = .false.
+                end if
 
-            ! the unshifted entry point has to reproduce the same round trip against the
-            ! reference Hessian itself, without a level shift
-            call density_qn%inv_hess_x(vector, actual, error)
-            if (error /= 0) then
-                write(stderr, *) "test_inv_hess_x_density_qn failed: Unshifted "// &
-                    "inverse produced error for the "//case_name//" case."
-                passed = .false.
-            end if
-            if (.not. is_at_most(norm2(matmul(hess, actual) - vector), &
-                                 tol * (1.0_rp + norm2(hess) * norm2(actual)))) then
-                write(stderr, *) "test_inv_hess_x_density_qn failed: Inverse is "// &
-                    "not inverse of reference Hessian for the "//case_name//" case."
-                passed = .false.
-            end if
+                ! applying the shifted reference to the preconditioned vector has to
+                ! recover the vector or, given a density matrix, the preconditioned
+                ! vector has to be the projected solution of the shifted reference
+                if (.not. present(dm_oao)) then
+                    matches = is_at_most( &
+                        norm2(matmul(hess, actual) - shift * actual - vector), &
+                        tol * (1.0_rp + norm2(hess) * norm2(actual)))
+                else
+                    shifted = hess
+                    do j = 1, n
+                        shifted(j, j) = shifted(j, j) - shift
+                    end do
+                    solution = reshape(vector, [n, 1_ip])
+                    call dgesv(n, 1_ip, shifted, n, ipiv, solution, n, info)
+                    solution(:, 1) = ref_pack_add_transpose(ref_project_ov( &
+                        ref_unpack_asymm(solution(:, 1), n_particle, n_ao), dm_oao), &
+                        1.0_rp, -1.0_rp, n)
+                    matches = info == 0 .and. &
+                              is_at_most(norm2(actual - solution(:, 1)), &
+                                         tol * (1.0_rp + norm2(solution(:, 1))))
+                end if
+                if (.not. matches) then
+                    write(stderr, *) "test_inv_hess_x_density_qn failed: The "// &
+                        entry_point//" inverse is not the inverse of the "// &
+                        entry_point//" reference Hessian for the "//case_name//" case."
+                    passed = .false.
+                end if
+            end do
 
         end subroutine check_inv_hess_x_density_qn
 
@@ -3178,7 +3209,8 @@ contains
             ! switch the orbital basis to the diagonal approximation of the static
             ! part, a random Hessian diagonal bounded away from zero, and determine if
             ! the directions are used without rotating them, with projection directions
-            ! held apart and without
+            ! held apart and without, and if the OAO basis projects the result onto the
+            ! occupied-virtual and virtual-occupied subspace
             density_qn%orbitals%settings%static_hess_eigen = "diagonal"
             deallocate(density_qn%rotated_expansion_dirs)
             call random_number(e_i)
@@ -3198,8 +3230,14 @@ contains
                 do i = 1, n_param
                     hess(i, i) = hess(i, i) + density_qn%orbitals%h_diag(i)
                 end do
-                call check_inv_hess_x_density_qn(hess, dirs(:, 2 * n_dirs + 1), mu, &
-                                                 variant//case_name, passed)
+                if (mo_basis) then
+                    call check_inv_hess_x_density_qn(hess, dirs(:, 2 * n_dirs + 1), &
+                                                     mu, variant//case_name, passed)
+                else
+                    call check_inv_hess_x_density_qn(hess, dirs(:, 2 * n_dirs + 1), &
+                                                     mu, variant//case_name, passed, &
+                                                     dm_oao)
+                end if
                 if (allocated(density_qn%rotated_expansion_dirs) .or. &
                     allocated(density_qn%rotated_projection_dirs)) then
                     write(stderr, *) "test_inv_hess_x_density_qn failed: "// &
