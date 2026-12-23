@@ -2439,7 +2439,7 @@ contains
         ! check that a keyword terminated by a null character is converted up to it
         char_c = c_null_char
         char_c(1:4) = ["t", "e", "s", "t"]
-        char_f = character_from_c(char_c)
+        char_f = character_from_c(char_c(:kw_len + 1))
         if (len(char_f) /= 4 .or. char_f /= "test") then
             write(stderr, *) "test_character_from_c failed: Terminated keyword not "// &
                 "converted correctly."
@@ -2450,7 +2450,7 @@ contains
         ! past it into the characters that follow it here
         char_c(1:kw_len + 1) = "x"
         char_c(kw_len + 2) = "y"
-        char_f = character_from_c(char_c)
+        char_f = character_from_c(char_c(:kw_len + 1))
         if (len(char_f) /= kw_len + 1 .or. char_f /= repeat("x", kw_len + 1)) then
             write(stderr, *) "test_character_from_c failed: Field without null "// &
                 "character not converted correctly."

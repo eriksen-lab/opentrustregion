@@ -108,9 +108,12 @@ contains
                                           context_c) result(error) bind(C)
         !
         ! this function is a test function for the density matrix evaluating C function
-        ! which succeeds but leaves a requested response C function as it is, as a host
-        ! that forgets to set it does
+        ! for 2D and 3D density matrices which succeeds but leaves a requested response
+        ! C function as it is, as a host that forgets to set it does
         !
+        use otr_common_test_reference, only: n_ao
+        use test_reference, only: check_host_context_c
+
         real(c_rp), intent(in), target :: dm_ao(*)
         real(c_rp), intent(out) :: energy
         real(c_rp), intent(out), optional :: fock(*)
@@ -118,7 +121,11 @@ contains
         type(c_ptr), intent(in), value :: context_c
         integer(c_ip) :: error
 
+        ! check host context
+        call check_host_context_c(context_c)
+
         energy = dm_ao(1)
+        if (present(fock)) fock(:n_ao**2) = dm_ao(:n_ao**2)
         error = 0
 
     end function mock_evaluate_dm_no_response
@@ -1587,6 +1594,11 @@ contains
             test_evaluate_dm_cs_f_wrapper = .false.
         end if
 
+        ! check that the wrapper handed the host context to the C function also when
+        ! it failed or returned no response function
+        if (.not. host_context_reached("evaluate_dm_cs_f_wrapper")) &
+            test_evaluate_dm_cs_f_wrapper = .false.
+
     end function test_evaluate_dm_cs_f_wrapper
 
     logical(c_bool) function test_evaluate_dm_os_f_wrapper() bind(C)
@@ -1676,6 +1688,11 @@ contains
                 "function returned or kept although the C function returned none."
             test_evaluate_dm_os_f_wrapper = .false.
         end if
+
+        ! check that the wrapper handed the host context to the C function also when
+        ! it failed or returned no response function
+        if (.not. host_context_reached("evaluate_dm_os_f_wrapper")) &
+            test_evaluate_dm_os_f_wrapper = .false.
 
         ! a context that is no bundle has to produce an error
         context => null()
