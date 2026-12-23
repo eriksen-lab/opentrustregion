@@ -7,10 +7,9 @@
 module otr_common
 
     use opentrustregion_core, only: &
-        rp, ip, settings_type, solver_settings_type, stability_settings_type, &
-        solver_state_type, update_orbs_type, obj_func_type, hess_x_type, precond_type, &
-        project_type, get_extra_trial_vectors_type, conv_check_type, logger_type, &
-        add_error_origin, kw_len
+        rp, ip, kw_len, settings_type, solver_settings_type, solver_state_type, &
+        update_orbs_type, obj_func_type, hess_x_type, precond_type, project_type, &
+        get_extra_trial_vectors_type, conv_check_type, logger_type
 
     implicit none
 
@@ -323,7 +322,8 @@ contains
         ! provided or the object performs into the settings, with the level as their
         ! context
         !
-        use opentrustregion_core, only: inherit_solver_callbacks
+        use opentrustregion_core, only: inherit_solver_callbacks, &
+                                        stability_settings_type
 
         class(extension_type), intent(inout), target :: self
         type(solver_settings_type), intent(inout), target :: solver_settings
@@ -674,7 +674,7 @@ contains
         ! rejects the point, leaves the Fock matrix unchecked, since the caller does
         ! not use it then
         !
-        use opentrustregion_core, only: verbosity_error
+        use opentrustregion_core, only: verbosity_error, add_error_origin
         use, intrinsic :: ieee_arithmetic, only: ieee_is_finite, ieee_is_nan, &
                                                  ieee_value, ieee_positive_inf
 
@@ -730,7 +730,7 @@ contains
         ! is not finite at a finite energy, while an infinite energy, which rejects the
         ! point, leaves the Fock matrix unchecked, since the caller does not use it then
         !
-        use opentrustregion_core, only: verbosity_error
+        use opentrustregion_core, only: verbosity_error, add_error_origin
         use, intrinsic :: ieee_arithmetic, only: ieee_is_finite, ieee_is_nan, &
                                                  ieee_value, ieee_positive_inf
 
@@ -783,7 +783,7 @@ contains
         ! the function, and returns an error of its own with the origin of the object
         ! if the function returns values that are not finite
         !
-        use opentrustregion_core, only: verbosity_error
+        use opentrustregion_core, only: verbosity_error, add_error_origin
         use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
 
         procedure(get_response_cs_type), intent(in), pointer :: get_response
@@ -816,7 +816,7 @@ contains
         ! the function, and returns an error of its own with the origin of the object
         ! if the function returns values that are not finite
         !
-        use opentrustregion_core, only: verbosity_error
+        use opentrustregion_core, only: verbosity_error, add_error_origin
         use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
 
         procedure(get_response_os_type), intent(in), pointer :: get_response
@@ -847,7 +847,7 @@ contains
         ! density matrix evaluating function, whose orbital update, objective function
         ! and Hessian linear transformation need one
         !
-        use opentrustregion_core, only: verbosity_error
+        use opentrustregion_core, only: verbosity_error, add_error_origin
 
         class(orbital_basis_type), intent(in) :: self
         integer(ip), intent(out) :: error
@@ -1165,8 +1165,8 @@ contains
         ! the terms fall below the threshold after about ten orders, while a matrix
         ! whose norm is not finite, for which no scale factor exists, is refused
         !
-        use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
         use opentrustregion_core, only: verbosity_error
+        use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
 
         real(rp), intent(in) :: A(:, :)
         class(settings_type), intent(in) :: settings

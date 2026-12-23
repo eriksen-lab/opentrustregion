@@ -6,16 +6,14 @@
 
 module otr_common_c_interface
 
-    use opentrustregion_core, only: ip, rp, hess_x_type, solver_state_type
+    use opentrustregion_core, only: ip, rp, solver_state_type
     use c_interface, only: &
         c_ip, c_rp, c_callbacks_type, solver_state_type_c, update_orbs_c_type, &
         obj_func_c_type, hess_x_c_type, precond_c_type, project_c_type, &
         get_extra_trial_vectors_c_type, conv_check_c_type, logger_c_type
-    use otr_common, only: &
-        extension_level_type, extension_solver_settings_type, extension_level, &
-        update_orbs_callback, obj_func_callback, hess_x_callback, precond_callback, &
-        project_callback, get_extra_trial_vectors_callback, evaluate_dm_cs_type, &
-        evaluate_dm_os_type, get_response_cs_type, get_response_os_type
+    use otr_common, only: extension_level_type, extension_solver_settings_type, &
+                          evaluate_dm_cs_type, evaluate_dm_os_type, &
+                          get_response_cs_type, get_response_os_type
     use, intrinsic :: iso_c_binding, only: c_bool, c_char, c_ptr, c_funptr, c_funloc, &
                                            c_loc, c_f_pointer, c_f_procpointer, &
                                            c_associated, c_null_funptr
@@ -292,6 +290,7 @@ contains
         ! level of the solver the factory made the context of the settings
         !
         use c_interface, only: solver_settings_type_c, assignment(=)
+        use otr_common, only: extension_level
 
         type(extension_holder_type), intent(inout), target :: holder
         type(solver_settings_type_c), intent(inout) :: solver_settings_c
@@ -389,6 +388,9 @@ contains
         ! returns the C wrapper of the Hessian linear transformation the orbital update
         ! returns
         !
+        use opentrustregion_core, only: hess_x_type
+        use otr_common, only: update_orbs_callback
+
         real(c_rp), intent(in), target :: kappa_c(*)
         real(c_rp), intent(out) :: func_c
         real(c_rp), intent(out), target :: grad_c(*), h_diag_c(*)
@@ -434,6 +436,8 @@ contains
         ! this function exposes the objective function to C hosts, calling it with the
         ! level of an extension object held at the address it receives as context
         !
+        use otr_common, only: obj_func_callback
+
         real(c_rp), intent(in), target :: kappa_c(*)
         real(c_rp), intent(out) :: func_c
         type(c_ptr), intent(in), value :: context_c
@@ -471,6 +475,8 @@ contains
         ! it with the level of an extension object held at the address it receives as
         ! context
         !
+        use otr_common, only: hess_x_callback
+
         real(c_rp), intent(in), target :: x_c(*)
         real(c_rp), intent(out), target :: hess_x_c(*)
         type(c_ptr), intent(in), value :: context_c
@@ -507,6 +513,8 @@ contains
         ! with the level of an extension object held at the address it receives as
         ! context
         !
+        use otr_common, only: precond_callback
+
         real(c_rp), intent(in), target :: residual_c(*)
         real(c_rp), intent(in) :: mu_c
         real(c_rp), intent(out), target :: precond_residual_c(*)
@@ -545,6 +553,8 @@ contains
         ! to the host's C function in the bundle of that level, with its host context,
         ! for an object that does not perform it
         !
+        use otr_common, only: project_callback
+
         real(c_rp), intent(inout), target :: vector_c(*)
         type(c_ptr), intent(in), value :: context_c
         integer(c_ip) :: error_c
@@ -589,6 +599,8 @@ contains
         ! with the level of an extension object held at the address it receives as
         ! context
         !
+        use otr_common, only: get_extra_trial_vectors_callback
+
         real(c_rp), intent(out), target :: trial_vectors_c(*)
         integer(c_ip), intent(in), value :: n_extra_trial_vectors_c
         type(c_ptr), intent(in), value :: context_c

@@ -6,12 +6,12 @@
 
 module c_interface
 
-    use opentrustregion_core, only: &
-        rp, ip, kw_len, standard_solver => solver, &
-        standard_stability_check => stability_check, default_solver_settings, &
-        default_stability_settings, update_orbs_type, hess_x_type, obj_func_type, &
-        precond_type, project_type, conv_check_type, get_extra_trial_vectors_type, &
-        logger_type, solver_state_type, stability_state_type
+    use opentrustregion_core, only: rp, ip, kw_len, standard_solver => solver, &
+                                    standard_stability_check => stability_check, &
+                                    update_orbs_type, hess_x_type, obj_func_type, &
+                                    precond_type, project_type, conv_check_type, &
+                                    get_extra_trial_vectors_type, logger_type, &
+                                    solver_state_type, stability_state_type
     use, intrinsic :: iso_c_binding, only: &
         c_double, c_int64_t, c_int32_t, c_bool, c_ptr, c_funptr, c_f_pointer, &
         c_f_procpointer, c_associated, c_char, c_null_char, c_null_ptr, c_null_funptr, &
@@ -224,8 +224,8 @@ contains
         !
         ! this function exposes a Fortran-implemented solver subroutine to C
         !
-        use opentrustregion_core, only: solver_settings_type, error_solver, &
-                                        verbosity_error
+        use opentrustregion_core, only: solver_settings_type, default_solver_settings, &
+                                        error_solver, verbosity_error
 
         type(c_funptr), intent(in), value :: update_orbs_c_funptr, obj_func_c_funptr
         integer(c_ip), intent(in), value :: n_param_c
@@ -299,9 +299,9 @@ contains
         !
         ! this function exposes a Fortran-implemented stability check subroutine to C
         !
-        use opentrustregion_core, only: stability_settings_type, stderr, &
-                                        settings_uninitialized_warning_msg, &
-                                        error_stability_check, verbosity_error
+        use opentrustregion_core, only: &
+            stability_settings_type, default_stability_settings, stderr, &
+            settings_uninitialized_warning_msg, error_stability_check, verbosity_error
 
         real(c_rp), intent(in), target :: h_diag_c(*)
         integer(c_ip), intent(in), value :: n_param_c
@@ -796,6 +796,8 @@ contains
         !
         ! this subroutine initializes the C solver settings
         !
+        use opentrustregion_core, only: default_solver_settings
+
         type(solver_settings_type_c), intent(out) :: settings
 
         settings = default_solver_settings
@@ -807,6 +809,8 @@ contains
         !
         ! this subroutine initializes the C stability settings
         !
+        use opentrustregion_core, only: default_stability_settings
+
         type(stability_settings_type_c), intent(out) :: settings
 
         settings = default_stability_settings
@@ -865,7 +869,7 @@ contains
         !
         ! this subroutine converts solver settings from C to Fortran
         !
-        use opentrustregion_core, only: solver_settings_type
+        use opentrustregion_core, only: solver_settings_type, default_solver_settings
 
         type(solver_settings_type), intent(out) :: settings
         type(solver_settings_type_c), intent(in) :: settings_c
@@ -945,7 +949,8 @@ contains
         !
         ! this subroutine converts stability check settings from C to Fortran
         !
-        use opentrustregion_core, only: stability_settings_type
+        use opentrustregion_core, only: stability_settings_type, &
+                                        default_stability_settings
 
         type(stability_settings_type), intent(out) :: settings
         type(stability_settings_type_c), intent(in) :: settings_c

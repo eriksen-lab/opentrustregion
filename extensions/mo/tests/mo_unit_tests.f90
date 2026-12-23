@@ -1442,7 +1442,6 @@ contains
         ! this function tests the function which defines the energy evaluation in the
         ! MO basis
         !
-        use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan
         use test_reference, only: arm_host_context, host_context_reached
         use otr_mo, only: mo_type, error_mo
         use otr_common, only: error_evaluate_dm
@@ -1452,6 +1451,7 @@ contains
                                              n_particle_ref => n_particle, shell_names
         use otr_common_unit_tests, only: level_context, mock_requests, &
                                          mock_evaluate_dm_cs, mock_evaluate_dm_os
+        use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan
 
         type(test_context_type), target :: context
         type(mo_type), allocatable, target :: mo
@@ -2196,11 +2196,11 @@ contains
         ! this function tests the subroutine which moves the current orbitals by an
         ! orbital rotation in the MO basis
         !
-        use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan
         use otr_mo, only: mo_type, error_mo
         use opentrustregion_unit_tests, only: test_context_type, setup_settings
         use otr_mo_test_reference, only: n_mo, n_param
         use otr_common_test_reference, only: n_ao, n_occ, n_particle
+        use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan
 
         type(test_context_type), target :: context
         type(mo_type), allocatable, target :: mo
@@ -2782,7 +2782,6 @@ contains
         ! orbital rotation, reorthonormalizes them and returns the resulting density
         ! matrix
         !
-        use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan
         use otr_common, only: orbital_settings_type
         use otr_mo, only: rotate_mo_coeff, mo_channel_type
         use opentrustregion_unit_tests, only: test_context_type, setup_settings, &
@@ -2791,6 +2790,7 @@ contains
                                          case_irreps, case_names
         use otr_common_test_reference, only: n_ao, n_occ_ref => n_occ, &
                                              n_particle_ref => n_particle
+        use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan
 
         type(test_context_type), target :: context
         real(rp) :: mo_coeff(n_ao, n_mo, n_particle_ref), ao_overlap(n_ao, n_ao), &

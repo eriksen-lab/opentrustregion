@@ -6,14 +6,8 @@
 
 module otr_oao
 
-    use opentrustregion_core, only: rp, ip, settings_type, obj_func_type, &
-                                    update_orbs_type, hess_x_type, solver_state_type, &
-                                    add_error_origin
-    use otr_common, only: &
-        orbital_basis_settings_type, orbital_basis_type, check_static_hess_eigen, &
-        evaluate_dm_cs_type, evaluate_dm_os_type, extension_solver_settings_type, &
-        invoke_evaluate_dm_cs, invoke_evaluate_dm_os, invoke_get_response_cs, &
-        invoke_get_response_os, max_orbital_rotation
+    use opentrustregion_core, only: rp, ip
+    use otr_common, only: orbital_basis_settings_type, orbital_basis_type
 
     implicit none
 
@@ -76,6 +70,11 @@ contains
         ! Hessian linear transformation of the object return an error when called, so
         ! that only the density QN factory can build on it
         !
+        use opentrustregion_core, only: obj_func_type, update_orbs_type, &
+                                        solver_state_type
+        use otr_common, only: evaluate_dm_cs_type, evaluate_dm_os_type, &
+                              extension_solver_settings_type
+
         real(rp), intent(inout), target, contiguous :: dm_ao(:, :)
         real(rp), intent(in) :: ao_overlap(:, :)
         integer(ip), intent(in) :: n_particle, n_ao
@@ -116,6 +115,11 @@ contains
         ! Hessian linear transformation of the object return an error when called, so
         ! that only the density QN factory can build on it
         !
+        use opentrustregion_core, only: obj_func_type, update_orbs_type, &
+                                        solver_state_type
+        use otr_common, only: evaluate_dm_cs_type, evaluate_dm_os_type, &
+                              extension_solver_settings_type
+
         real(rp), intent(inout), target, contiguous :: dm_ao(:, :, :)
         real(rp), intent(in) :: ao_overlap(:, :)
         integer(ip), intent(in) :: n_particle, n_ao
@@ -147,10 +151,13 @@ contains
         ! function of either shell, if one is given, wires the solver settings with it
         ! and returns its orbital updating function and objective function
         !
-        use opentrustregion_core, only: verbosity_warning
-        use otr_common, only: extension_type, provided_roles_type, &
-                              compute_sqrt_and_inv_sqrt, update_orbs_callback, &
-                              obj_func_callback, evaluate_dm_missing_warning_msg
+        use opentrustregion_core, only: verbosity_warning, obj_func_type, &
+                                        update_orbs_type, solver_state_type, &
+                                        add_error_origin
+        use otr_common, only: &
+            extension_type, provided_roles_type, compute_sqrt_and_inv_sqrt, &
+            update_orbs_callback, obj_func_callback, evaluate_dm_missing_warning_msg, &
+            evaluate_dm_cs_type, evaluate_dm_os_type, extension_solver_settings_type
 
         real(rp), intent(inout), target, contiguous :: dm_ao(:, :, :)
         real(rp), intent(in) :: ao_overlap(:, :)
@@ -244,7 +251,7 @@ contains
         ! solver settings
         !
         use opentrustregion_core, only: verbosity_error, solver_settings_type
-        use otr_common, only: check_subsystem_solver
+        use otr_common, only: check_subsystem_solver, check_static_hess_eigen
 
         type(oao_settings_type), intent(inout) :: settings
         class(solver_settings_type), intent(in) :: solver_settings
@@ -298,6 +305,9 @@ contains
         !
         ! this function defines the energy evaluation in the OAO basis
         !
+        use opentrustregion_core, only: add_error_origin
+        use otr_common, only: invoke_evaluate_dm_cs, invoke_evaluate_dm_os, &
+                              max_orbital_rotation
         use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_positive_inf
 
         class(oao_type), intent(inout) :: self
@@ -347,7 +357,9 @@ contains
         ! this function defines the energy, gradient, and Hessian diagonal evaluation
         ! and the Hessian linear transformation in the OAO basis
         !
-        use otr_common, only: hess_x_callback
+        use opentrustregion_core, only: hess_x_type
+        use otr_common, only: hess_x_callback, invoke_evaluate_dm_cs, &
+                              invoke_evaluate_dm_os
 
         class(oao_type), intent(inout) :: self
         real(rp), intent(in), target :: kappa(:)
@@ -426,6 +438,8 @@ contains
         ! response to the trial vector, projected onto the occupied-virtual and
         ! virtual-occupied subspace
         !
+        use otr_common, only: invoke_get_response_cs, invoke_get_response_os
+
         class(oao_type), intent(inout) :: self
         real(rp), intent(in), target :: x(:)
         real(rp), intent(out), target :: hess_x(:)
@@ -547,6 +561,8 @@ contains
         ! this subroutine moves the current orbitals by the orbital rotation kappa,
         ! updating the density matrix in the AO and in the OAO basis
         !
+        use opentrustregion_core, only: add_error_origin
+
         class(oao_type), intent(inout) :: self
         real(rp), intent(in) :: kappa(:)
         integer(ip), intent(out) :: error
@@ -651,7 +667,7 @@ contains
         ! individually diagonal in the OAO basis; the diagonal approximation of the
         ! static part needs no eigendecomposition, since its eigenbasis is the OAO basis
         !
-        use opentrustregion_core, only: verbosity_error
+        use opentrustregion_core, only: verbosity_error, add_error_origin
 
         class(oao_type), intent(inout) :: self
         integer(ip), intent(out) :: error
@@ -932,6 +948,7 @@ contains
         ! orbital rotation kappa, transformed to the AO basis by the inverse square
         ! root of the AO overlap matrix
         !
+        use opentrustregion_core, only: settings_type
         use otr_common, only: matrix_exponential
 
         real(rp), intent(in) :: kappa(:), dm_oao(:, :, :), s_inv_sqrt(:, :)

@@ -2882,12 +2882,12 @@ contains
         ! this function tests the function which calculates the matrix exponential of a
         ! real antisymmetric matrix
         !
-        use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan, &
-                                                 ieee_positive_inf
         use otr_common, only: matrix_exponential
         use opentrustregion_core, only: solver_settings_type
         use opentrustregion_unit_tests, only: test_context_type, setup_settings, &
                                               setup_error_logging
+        use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan, &
+                                                 ieee_positive_inf
 
         type(test_context_type), target :: context
         integer(ip), parameter :: n = 2

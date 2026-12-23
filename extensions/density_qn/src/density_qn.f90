@@ -6,14 +6,9 @@
 
 module otr_density_qn
 
-    use opentrustregion_core, only: rp, ip, kw_len, obj_func_type, update_orbs_type, &
-                                    hess_x_type, solver_settings_type, &
-                                    solver_state_type, add_error_origin
-    use otr_common, only: orbital_settings_type, orbital_basis_type, extension_type, &
-                          extension_solver_settings_type, channel_rows, &
-                          max_orbital_rotation
-    use otr_oao, only: oao_type
-    use otr_mo, only: mo_channel_type, mo_type
+    use opentrustregion_core, only: rp, ip, kw_len
+    use otr_common, only: orbital_settings_type, orbital_basis_type, extension_type
+    use otr_mo, only: mo_channel_type
 
     implicit none
 
@@ -272,7 +267,9 @@ contains
         ! settings were last wired with by an MO or OAO factory, whose orbitals it
         ! moves; see density_qn_factory_common
         !
-        use otr_common, only: extension_level
+        use opentrustregion_core, only: obj_func_type, update_orbs_type, &
+                                        solver_state_type
+        use otr_common, only: extension_level, extension_solver_settings_type
 
         procedure(density_qn_evaluate_dm_cs_type), intent(in), pointer :: evaluate_dm_cs
         procedure(update_orbs_type), intent(out), pointer :: &
@@ -305,7 +302,9 @@ contains
         ! settings were last wired with by an MO or OAO factory, whose orbitals it
         ! moves; see density_qn_factory_common
         !
-        use otr_common, only: extension_level
+        use opentrustregion_core, only: obj_func_type, update_orbs_type, &
+                                        solver_state_type
+        use otr_common, only: extension_level, extension_solver_settings_type
 
         procedure(density_qn_evaluate_dm_os_type), intent(in), pointer :: evaluate_dm_os
         procedure(update_orbs_type), intent(out), pointer :: &
@@ -344,9 +343,13 @@ contains
         ! are also asked to rebuild the Hessian information of the subsystem solver
         ! after rejected steps and told whether the approximate Hessian is symmetric
         !
-        use opentrustregion_core, only: verbosity_error
+        use opentrustregion_core, only: verbosity_error, obj_func_type, &
+                                        update_orbs_type, solver_settings_type, &
+                                        solver_state_type, add_error_origin
         use otr_common, only: extension_level_type, update_orbs_callback, &
-                              obj_func_callback
+                              obj_func_callback, extension_solver_settings_type
+        use otr_oao, only: oao_type
+        use otr_mo, only: mo_type
 
         type(extension_level_type), intent(in), pointer :: level
         procedure(density_qn_evaluate_dm_cs_type), intent(in), pointer :: evaluate_dm_cs
@@ -476,6 +479,8 @@ contains
         ! approximate Hessian are cheap, and tells it whether the approximate Hessian
         ! of the QN method of the given density QN settings is symmetric
         !
+        use opentrustregion_core, only: solver_settings_type
+
         type(solver_settings_type), intent(inout) :: solver_settings
         type(density_qn_settings_type), intent(in) :: settings
 
@@ -502,7 +507,7 @@ contains
         ! while an infinite energy, which rejects the point, leaves them unchecked,
         ! since the caller does not use them then
         !
-        use opentrustregion_core, only: settings_type, verbosity_error
+        use opentrustregion_core, only: settings_type, verbosity_error, add_error_origin
         use, intrinsic :: ieee_arithmetic, only: ieee_is_finite, ieee_is_nan, &
                                                  ieee_value, ieee_positive_inf
 
@@ -552,7 +557,7 @@ contains
         ! while an infinite energy, which rejects the point, leaves them unchecked,
         ! since the caller does not use them then
         !
-        use opentrustregion_core, only: settings_type, verbosity_error
+        use opentrustregion_core, only: settings_type, verbosity_error, add_error_origin
         use, intrinsic :: ieee_arithmetic, only: ieee_is_finite, ieee_is_nan, &
                                                  ieee_value, ieee_positive_inf
 
@@ -599,6 +604,7 @@ contains
         ! leave it, or a trial point added since the orbitals last moved, which its
         ! step identifies
         !
+        use otr_common, only: max_orbital_rotation
         use, intrinsic :: ieee_arithmetic, only: ieee_is_finite, ieee_value, &
                                                  ieee_positive_inf
 
@@ -690,6 +696,7 @@ contains
         ! this function defines the energy, gradient, and Hessian diagonal evaluation
         ! and the Hessian linear transformation on the basis of augmented Roothaan-Hall
         !
+        use opentrustregion_core, only: hess_x_type
         use otr_common, only: hess_x_callback
 
         class(density_qn_type), intent(inout) :: self
@@ -835,6 +842,8 @@ contains
         ! this subroutine assembles the closed-shell approximate Hessian model of the
         ! object from its history relative to the current point
         !
+        use opentrustregion_core, only: add_error_origin
+
         class(density_qn_type), intent(inout) :: self
         integer(ip), intent(out) :: error
 
@@ -1016,6 +1025,8 @@ contains
         ! this subroutine assembles the open-shell approximate Hessian model of the
         ! object from its history relative to the current point
         !
+        use opentrustregion_core, only: add_error_origin
+
         class(density_qn_type), intent(inout) :: self
         integer(ip), intent(out) :: error
 
@@ -1380,7 +1391,8 @@ contains
         ! eigenbasis is the parameter basis itself, so that the inverse is that of the
         ! approximate Hessian with the static part replaced by its diagonal
         !
-        use opentrustregion_core, only: verbosity_error, level_shifted_divisors
+        use opentrustregion_core, only: verbosity_error, level_shifted_divisors, &
+                                        add_error_origin
 
         class(density_qn_type), intent(inout) :: self
         real(rp), intent(in), target :: x(:)
@@ -1586,6 +1598,8 @@ contains
         ! this function returns the density QN object for the MO basis pointing to the
         ! given MO object and to those of its quantities which are set
         !
+        use otr_mo, only: mo_type
+
         type(mo_type), intent(in), target :: mo
         type(density_qn_mo_type) :: density_qn
 
@@ -1625,6 +1639,8 @@ contains
         ! this function returns the density QN object for the OAO basis pointing to the
         ! given OAO object and to those of its quantities which are allocated
         !
+        use otr_oao, only: oao_type
+
         type(oao_type), intent(in), target :: oao
         type(density_qn_oao_type) :: density_qn
 
@@ -1652,6 +1668,7 @@ contains
         ! history basis), the latter from the rotated occupied orbitals, without moving
         ! the current orbitals
         !
+        use opentrustregion_core, only: add_error_origin
         use otr_mo, only: rotate_mo_coeff
 
         class(density_qn_mo_type), intent(in) :: self
@@ -1678,6 +1695,7 @@ contains
         ! this subroutine returns the density matrix rotated by kappa in the AO basis
         ! and in the history basis (the OAO basis) without moving the current orbitals
         !
+        use opentrustregion_core, only: add_error_origin
         use otr_oao, only: rotate_dm_ao
 
         class(density_qn_oao_type), intent(in) :: self
@@ -1949,6 +1967,8 @@ contains
         ! column, which holds the antisymmetric parameters of every channel in the OAO
         ! basis
         !
+        use otr_common, only: channel_rows
+
         class(density_qn_oao_type), intent(in) :: self
         integer(ip), allocatable :: rows(:, :)
 
@@ -3094,6 +3114,8 @@ contains
         ! column, which holds the triangle of the full difference matrix of every
         ! channel in the history basis
         !
+        use otr_common, only: channel_rows
+
         class(density_qn_type), intent(in) :: self
         integer(ip), allocatable :: rows(:, :)
 
