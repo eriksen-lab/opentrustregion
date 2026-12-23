@@ -148,7 +148,7 @@ jobs:
             python-version: "3.10"
             integer-size: "64"
 
-          # testsuite with llvm flang compilers under linux
+          # testsuite with llvm flang compilers and OpenBLAS under linux
           - os: linux
             arch: x86_64
             compiler: flang
@@ -183,7 +183,7 @@ jobs:
           - os: macos
             arch: x86_64
             compiler: gnu
-            blas: openblas
+            blas: accelerate
             runs-on: macos-15-intel
             build-type: test
             python-version: "3.10"
