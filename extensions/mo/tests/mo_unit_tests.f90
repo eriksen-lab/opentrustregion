@@ -1278,6 +1278,10 @@ contains
                 [3, 3, 3], [3, 3], [1, 1, 1], 3, 3, 3, 3, .false., &
                 "three particle channels"), &
             mo_sanity_case_type( &
+                [integer(ip) :: huge(1_ip), huge(1_ip), 1], &
+                [integer(ip) :: huge(1_ip), huge(1_ip)], [1, 0, 0], 1, 1, huge(1_ip), &
+                huge(1_ip), .false., "number of AOs too large for the integers"), &
+            mo_sanity_case_type( &
                 [3, 3, 2], [3, 3], [1, 0, 0], 1, 2, 3, 3, .false., &
                 "single occupation for two particle channels"), &
             mo_sanity_case_type( &

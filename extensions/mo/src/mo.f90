@@ -335,6 +335,19 @@ contains
             return
         end if
 
+        ! check that the elements of the matrices in the AO basis of all particle
+        ! channels, which bound every number of parameters and every dimension of the
+        ! arrays, can be counted with the integers of the library, compared as reals,
+        ! which cannot overflow
+        if (real(n_particle, kind=rp) * real(n_ao, kind=rp)**2 > &
+            real(huge(1_ip), kind=rp)) then
+            call settings%log("Number of AOs too large for the integers of the "// &
+                              "library, so rebuild with 64-bit integers "// &
+                              "(INTEGER_SIZE=8).", verbosity_error, .true.)
+            error = 1
+            return
+        end if
+
         ! check that there is one occupation per particle channel
         if (size(n_occ) /= n_particle) then
             call settings%log("Number of occupations should match the number of "// &

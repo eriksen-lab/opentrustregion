@@ -967,6 +967,10 @@ contains
             oao_sanity_case_type( &
                 [3, 3, 3], [3, 3], 3, 3, .false., "three particle channels"), &
             oao_sanity_case_type( &
+                [integer(ip) :: huge(1_ip), huge(1_ip), 1], &
+                [integer(ip) :: huge(1_ip), huge(1_ip)], 1, huge(1_ip), .false., &
+                "number of AOs too large for the integers"), &
+            oao_sanity_case_type( &
                 [2, 2, 1], [3, 3], 1, 3, .false., &
                 "density matrix with wrong number of AOs"), &
             oao_sanity_case_type( &
