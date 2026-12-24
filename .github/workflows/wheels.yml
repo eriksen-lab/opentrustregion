@@ -68,6 +68,10 @@ jobs:
       if: ${{ runner.os == 'Windows' }}
       uses: ./.github/actions/install-windows-openblas
 
+    - name: Select GNU compilers on macOS
+      if: ${{ runner.os == 'macOS' }}
+      run: echo "FC=$(ls $(brew --prefix)/bin/gfortran-* | tail -1)" >> $GITHUB_ENV
+
     # the licenses of the libraries the wheel bundles, which pyproject.toml picks up
     # next to LICENSE
     - name: Add the licenses of the bundled libraries
@@ -96,7 +100,6 @@ jobs:
         CIBW_BEFORE_ALL_LINUX: "dnf install -y openblas-devel || yum install -y openblas-devel"
 
         # macOS links Apple's Accelerate and a static Fortran runtime
-        CIBW_BEFORE_ALL_MACOS: "brew install gcc"
         CIBW_ENVIRONMENT_MACOS: "OTR_RELEASE_WHEEL=1 MACOSX_DEPLOYMENT_TARGET=${{ matrix.macos-target }}"
 
         # Windows builds for 64-bit only, which the toolchain and OpenBLAS above target
