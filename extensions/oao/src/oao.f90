@@ -767,8 +767,9 @@ contains
         !
         ! this function rotates a packed antisymmetric orbital-rotation vector out of
         ! the eigenbasis of the cached static Hessian part, one particle channel at a
-        ! time, and returns it unchanged for the diagonal approximation of the static
-        ! part, whose eigenbasis is the OAO basis
+        ! time, and, for the diagonal approximation of the static part, whose
+        ! eigenbasis is the OAO basis, projects it onto the occupied-virtual and
+        ! virtual-occupied subspace instead
         !
         class(oao_type), intent(in) :: self
         real(rp), intent(in) :: vector(:)
@@ -778,18 +779,22 @@ contains
         real(rp), allocatable :: full(:, :, :), rotated_full(:, :, :), temp(:, :)
         external :: dgemm
 
-        ! the diagonal approximation is diagonal in the OAO basis
-        if (self%settings%static_hess_eigen == "diagonal") then
-            rotated = vector
-            return
-        end if
-
         ! number of AOs and particles
         n_ao = self%n_ao
         n_particle = self%n_particle
 
         ! unpack vector
         full = unpack_asymm(vector, n_particle, n_ao)
+
+        ! the diagonal approximation scales every OAO pair on its own, and the OAOs,
+        ! unlike the exact eigenvectors, are neither occupied nor virtual, so the
+        ! redundant rotations this introduces are discarded
+        if (self%settings%static_hess_eigen == "diagonal") then
+            rotated = pack_add_transpose(project_ov(full, self%dm_oao), 1.0_rp, &
+                                         -1.0_rp, self%n_param)
+            deallocate(full)
+            return
+        end if
 
         ! rotate each particle channel by the cached eigenvectors
         allocate(rotated_full(n_ao, n_ao, n_particle), temp(n_ao, n_ao))
