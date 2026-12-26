@@ -3551,7 +3551,6 @@ contains
         ! C_h with C_h the MOs the object was constructed with, for the MO basis
         ! without moving the current orbitals
         !
-        use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan
         use otr_density_qn, only: density_qn_mo_type, error_density_qn
         use otr_mo, only: mo_type
         use opentrustregion_unit_tests, only: test_context_type, setup_settings
@@ -3560,6 +3559,7 @@ contains
         use otr_mo_unit_tests, only: generate_random_ao_overlap, &
                                      generate_random_mo_coeff, setup_mo_object, &
                                      ref_rotate_mo_coeff, ref_mo_transform
+        use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan
 
         type(test_context_type), target :: context
         type(mo_type), allocatable, target :: mo
@@ -3639,13 +3639,13 @@ contains
         ! by an orbital rotation in the AO and OAO basis without moving the current
         ! orbitals
         !
-        use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan
         use otr_density_qn, only: density_qn_oao_type, error_density_qn
         use otr_oao, only: oao_type
         use otr_common_test_reference, only: n_ao, n_occ
         use otr_common_unit_tests, only: generate_random_density_matrix
         use opentrustregion_unit_tests, only: test_context_type, setup_settings, &
                                               identity_matrix
+        use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan
 
         type(test_context_type), target :: context
         integer(ip), parameter :: n_param = n_ao * (n_ao - 1) / 2

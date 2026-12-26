@@ -1048,7 +1048,6 @@ contains
         ! this function tests the function which defines the energy evaluation in the
         ! OAO basis
         !
-        use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan
         use test_reference, only: arm_host_context, host_context_reached
         use otr_common_unit_tests, only: &
             level_context, generate_random_density_matrix, mock_requests, &
@@ -1060,6 +1059,7 @@ contains
                                               generate_random_symm_matrix
         use otr_common_test_reference, only: n_ao, n_occ, &
                                              n_particle_ref => n_particle, shell_names
+        use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan
 
         type(test_context_type), target :: context
         real(rp), parameter :: angle = 0.3_rp
@@ -1984,11 +1984,11 @@ contains
         ! orbital rotation, updating the density matrix in the AO and in the OAO basis
         !
         use otr_common_unit_tests, only: generate_random_density_matrix
-        use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan
         use otr_oao, only: oao_type, error_oao
         use opentrustregion_unit_tests, only: test_context_type, setup_settings, &
                                               identity_matrix, &
                                               generate_random_symm_matrix
+        use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan
 
         type(test_context_type), target :: context
         integer(ip), parameter :: n_ao = 2, n_particle = 1, n_occ = 1

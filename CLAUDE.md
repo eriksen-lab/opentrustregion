@@ -144,6 +144,14 @@ cmake --build /tmp/build_ilp64
 find /tmp/build_ilp64 -name '*.o' | xargs nm -u | awk '{print $NF}' | grep -E '^_?[dz][a-z0-9]+_$'   # must print nothing
 ```
 
+**Module-level `use` in production code** is limited to the kinds (`rp`, `ip`, `c_rp`,
+`c_ip`), `kw_len`, names from `iso_c_binding`, and what a declaration in the specification
+part needs: the parent of a type, the type, interface or kind of a component, or the
+procedure a type-bound procedure or procedure pointer is bound to. Everything else is
+imported inside the procedure that uses it. The facade `opentrustregion` imports what it
+re-exports. Intrinsic modules come after the other modules in every block of `use`
+statements, also in tests.
+
 ## Testing
 
 ### Tiers

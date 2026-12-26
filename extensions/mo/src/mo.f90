@@ -6,14 +6,8 @@
 
 module otr_mo
 
-    use opentrustregion_core, only: rp, ip, settings_type, obj_func_type, &
-                                    update_orbs_type, hess_x_type, solver_state_type, &
-                                    add_error_origin
-    use otr_common, only: &
-        orbital_basis_settings_type, orbital_basis_type, channel_rows, &
-        check_static_hess_eigen, evaluate_dm_cs_type, evaluate_dm_os_type, &
-        extension_solver_settings_type, invoke_evaluate_dm_cs, invoke_evaluate_dm_os, &
-        invoke_get_response_cs, invoke_get_response_os, max_orbital_rotation
+    use opentrustregion_core, only: rp, ip
+    use otr_common, only: orbital_basis_settings_type, orbital_basis_type
 
     implicit none
 
@@ -89,6 +83,11 @@ contains
         ! function and Hessian linear transformation of the object return an error when
         ! called, so that only the density QN factory can build on it
         !
+        use opentrustregion_core, only: obj_func_type, update_orbs_type, &
+                                        solver_state_type
+        use otr_common, only: evaluate_dm_cs_type, evaluate_dm_os_type, &
+                              extension_solver_settings_type
+
         real(rp), intent(inout), target, contiguous :: mo_coeff(:, :)
         real(rp), intent(in), target, contiguous :: ao_overlap(:, :)
         integer(ip), intent(in) :: n_occ, n_particle, n_ao, n_mo
@@ -136,6 +135,11 @@ contains
         ! the object return an error when called, so that only the density QN factory
         ! can build on it
         !
+        use opentrustregion_core, only: obj_func_type, update_orbs_type, &
+                                        solver_state_type
+        use otr_common, only: evaluate_dm_cs_type, evaluate_dm_os_type, &
+                              extension_solver_settings_type
+
         real(rp), intent(inout), target, contiguous :: mo_coeff(:, :, :)
         real(rp), intent(in), target, contiguous :: ao_overlap(:, :)
         integer(ip), intent(in) :: n_occ(:), n_particle, n_ao, n_mo
@@ -168,9 +172,12 @@ contains
         ! function of either shell, if one is given, wires the solver settings with it
         ! and returns its orbital updating function and objective function
         !
-        use opentrustregion_core, only: verbosity_warning
+        use opentrustregion_core, only: verbosity_warning, obj_func_type, &
+                                        update_orbs_type, solver_state_type, &
+                                        add_error_origin
         use otr_common, only: extension_type, update_orbs_callback, obj_func_callback, &
-                              evaluate_dm_missing_warning_msg
+                              evaluate_dm_missing_warning_msg, evaluate_dm_cs_type, &
+                              evaluate_dm_os_type, extension_solver_settings_type
 
         real(rp), intent(inout), target, contiguous :: mo_coeff(:, :, :)
         real(rp), intent(in), target, contiguous :: ao_overlap(:, :)
@@ -298,7 +305,7 @@ contains
         ! the MOs of every particle channel, and the settings and solver settings
         !
         use opentrustregion_core, only: verbosity_error, solver_settings_type
-        use otr_common, only: check_subsystem_solver
+        use otr_common, only: check_subsystem_solver, check_static_hess_eigen
 
         type(mo_settings_type), intent(inout) :: settings
         class(solver_settings_type), intent(in) :: solver_settings
@@ -403,6 +410,9 @@ contains
         !
         ! this function defines the energy evaluation in the MO basis
         !
+        use opentrustregion_core, only: add_error_origin
+        use otr_common, only: invoke_evaluate_dm_cs, invoke_evaluate_dm_os, &
+                              max_orbital_rotation
         use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_positive_inf
 
         class(mo_type), intent(inout) :: self
@@ -453,7 +463,9 @@ contains
         ! this function defines the energy, gradient, and Hessian diagonal evaluation
         ! and the Hessian linear transformation in the MO basis
         !
-        use otr_common, only: hess_x_callback
+        use opentrustregion_core, only: hess_x_type
+        use otr_common, only: hess_x_callback, invoke_evaluate_dm_cs, &
+                              invoke_evaluate_dm_os
 
         class(mo_type), intent(inout) :: self
         real(rp), intent(in), target :: kappa(:)
@@ -531,6 +543,8 @@ contains
         ! displacement C_o X C_v^T + C_v X^T C_o^T of the occupied-virtual block X of
         ! every particle channel, transformed back to the occupied-virtual block
         !
+        use otr_common, only: invoke_get_response_cs, invoke_get_response_os
+
         class(mo_type), intent(inout) :: self
         real(rp), intent(in), target :: x(:)
         real(rp), intent(out), target :: hess_x(:)
@@ -630,6 +644,8 @@ contains
         ! updating the MO coefficients in place together with the density matrix in the
         ! AO basis
         !
+        use opentrustregion_core, only: add_error_origin
+
         class(mo_type), intent(inout) :: self
         real(rp), intent(in) :: kappa(:)
         integer(ip), intent(out) :: error
@@ -714,6 +730,8 @@ contains
         ! eigenvectors diagonalize the static part; the diagonal approximation of the
         ! static part needs no eigendecomposition, since its eigenbasis is the MO basis
         !
+        use opentrustregion_core, only: add_error_origin
+
         class(mo_type), intent(inout) :: self
         integer(ip), intent(out) :: error
 
@@ -938,9 +956,9 @@ contains
         ! the exponential and the rotation of all orbitals as a whole; a rotation that
         ! is not finite is refused
         !
-        use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
-        use opentrustregion_core, only: verbosity_error
+        use opentrustregion_core, only: settings_type, verbosity_error
         use otr_common, only: compute_inv_sqrt_near_identity
+        use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
 
         real(rp), intent(in) :: kappa(:), mo_coeff(:, :, :), ao_overlap(:, :)
         type(mo_channel_type), intent(in) :: mo_channels(:)
@@ -1157,6 +1175,8 @@ contains
         ! parameter vector, which holds the parameters of every channel, its
         ! occupied-virtual pairs of the same irrep, one after another
         !
+        use otr_common, only: channel_rows
+
         type(mo_channel_type), intent(in) :: mo_channels(:)
         integer(ip) :: rows(2, size(mo_channels))
 
@@ -1202,7 +1222,7 @@ contains
         ! eigenvectors of every irrep at the orbitals of that irrep, so that they never
         ! mix irreps, even where eigenvalues of different irreps are degenerate
         !
-        use opentrustregion_core, only: symm_mat_diag
+        use opentrustregion_core, only: settings_type, symm_mat_diag
 
         real(rp), intent(in) :: matrix(:, :)
         integer(ip), intent(in) :: irreps(:)
