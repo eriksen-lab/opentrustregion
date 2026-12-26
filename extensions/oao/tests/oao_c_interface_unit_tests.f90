@@ -41,7 +41,8 @@ contains
         use c_interface_unit_tests, only: mock_logger, mock_update_orbs, mock_obj_func
         use test_reference, only: arm_host_context_c, host_context, host_context_reached
 
-        real(c_rp), allocatable :: ao_overlap_c(:, :), dm_ao_c(:, :, :)
+        real(c_rp) :: ao_overlap_c(n_ao_c, n_ao_c)
+        real(c_rp), allocatable :: dm_ao_c(:, :, :)
         type(c_funptr) :: evaluate_dm_c_funptr, update_orbs_c_funptr, obj_func_c_funptr
         type(oao_settings_type_c) :: settings_c
         type(solver_settings_type_c) :: solver_settings_c

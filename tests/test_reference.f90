@@ -11,10 +11,10 @@ module test_reference
         solver_state_type, stability_state_type, settings_uninitialized_warning_msg, &
         stability_settings_uninitialized_warning_msg
     use c_interface, only: c_rp, c_ip, solver_state_type_c
-    use, intrinsic :: iso_c_binding, only: c_bool, c_char, c_null_char, c_funptr, &
-                                           c_null_funptr, c_f_procpointer, &
-                                           c_associated, c_ptr, c_null_ptr, c_loc, &
-                                           c_f_pointer, c_intptr_t, c_int8_t, c_sizeof
+    use, intrinsic :: iso_c_binding, only: &
+        c_bool, c_char, c_null_char, c_funptr, c_null_funptr, c_f_procpointer, &
+        c_associated, c_ptr, c_null_ptr, c_loc, c_f_pointer, c_intptr_t, c_int8_t, &
+        c_sizeof, c_size_t
 
     implicit none
 
@@ -368,6 +368,23 @@ contains
 
     end function ref_character_from_c
 
+    subroutine fill_bytes(address, n_bytes)
+        !
+        ! this subroutine sets the given number of bytes at an address to 2, which
+        ! differs from both fills of the layout tests, through an array of bytes, since
+        ! transferring them into a type with logical components would assign values
+        ! other than 0 or 1 to its logicals
+        !
+        type(c_ptr), intent(in), value :: address
+        integer(c_size_t), intent(in) :: n_bytes
+
+        integer(c_int8_t), pointer :: bytes(:)
+
+        call c_f_pointer(address, bytes, [n_bytes])
+        bytes = 2_c_int8_t
+
+    end subroutine fill_bytes
+
     subroutine reset_host_context()
         !
         ! this subroutine clears the bookkeeping of the callback functions and arms the
@@ -634,7 +651,7 @@ contains
         real(c_rp), intent(out) :: field_value
         character(kind=c_char), intent(out) :: keyword_c(kw_len + 1)
 
-        type(solver_settings_type_c) :: values
+        type(solver_settings_type_c), target :: values
         character(len=:), allocatable :: name
 
         ! export reference values into settings filled with bytes that differ from
@@ -642,7 +659,7 @@ contains
         ! differs from what they read in both, and select field by name
         field_value = 0.0_c_rp
         keyword_c = c_null_char
-        values = transfer(spread(2_c_int8_t, 1, c_sizeof(values)), values)
+        call fill_bytes(c_loc(values), c_sizeof(values))
         call get_reference_solver_values(values)
         name = ref_character_from_c(name_c)
         select case (name)
@@ -766,14 +783,14 @@ contains
         !
         character(kind=c_char), intent(in) :: name_c(*)
 
-        type(solver_state_type_c) :: values
+        type(solver_state_type_c), target :: values
         character(len=:), allocatable :: name
 
         ! export reference values into a state filled with bytes that differ from both
         ! fills of the layout tests, so that a field the export does not set differs
         ! from what they read in both, and select field by name
         reference_state_field = 0.0_c_rp
-        values = transfer(spread(2_c_int8_t, 1, c_sizeof(values)), values)
+        call fill_bytes(c_loc(values), c_sizeof(values))
         call get_reference_solver_state_values(values)
         name = ref_character_from_c(name_c)
         select case (name)

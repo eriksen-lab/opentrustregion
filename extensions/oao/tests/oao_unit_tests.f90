@@ -1830,10 +1830,11 @@ contains
             ! channel, transformed back to the OAO basis
             !
             real(rp), intent(in) :: coupling
-            real(rp), allocatable :: expected(:)
+            real(rp) :: expected(n_param)
 
-            real(rp), allocatable :: x_full(:, :, :), delta_dm(:, :, :), &
-                                     delta_dm_ao(:, :, :), response(:, :, :)
+            real(rp) :: &
+                x_full(n_ao, n_ao, n_particle), delta_dm(n_ao, n_ao, n_particle), &
+                delta_dm_ao(n_ao, n_ao, n_particle), response(n_ao, n_ao, n_particle)
             integer(ip) :: k
 
             x_full = ref_unpack_asymm(x, n_particle, n_ao)

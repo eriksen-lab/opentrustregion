@@ -35,15 +35,16 @@ contains
                                orbsym_passed
         use otr_mo_test_reference, only: get_reference_mo_values, n_mo, &
                                          mo_coeff_pattern, case_irreps, case_names
-        use otr_common_test_reference, only: n_ao, n_occ, n_particle, n_ao_c, &
-                                             shell_names, ao_overlap_pattern
+        use otr_common_test_reference, only: n_occ, n_particle, n_ao_c, shell_names, &
+                                             ao_overlap_pattern
         use otr_common_c_interface_unit_tests, only: &
             mock_evaluate_dm_cs, mock_evaluate_dm_os, check_c_factory_wiring, &
             setup_unwired_solver_settings_c
         use c_interface_unit_tests, only: mock_logger, mock_update_orbs, mock_obj_func
         use test_reference, only: arm_host_context_c, host_context, host_context_reached
 
-        real(c_rp), allocatable :: ao_overlap_c(:, :), mo_coeff_c(:, :, :)
+        real(c_rp) :: ao_overlap_c(n_ao_c, n_ao_c)
+        real(c_rp), allocatable :: mo_coeff_c(:, :, :)
         integer(c_ip), allocatable :: n_occ_c(:), orbsym_c(:)
         integer(ip) :: irreps(n_mo, n_particle), i_call, i_sym, i_case
         logical :: with_irreps
