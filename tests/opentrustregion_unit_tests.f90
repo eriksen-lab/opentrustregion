@@ -2377,6 +2377,8 @@ contains
         ! perform eigendecomposition
         call dsyev("V", "U", n, vecs, n, vals, work, lwork, info)
         deallocate(work)
+
+        ! return the eigendecomposition of the copy
         eigvals = vals
         eigvecs = vecs
 

@@ -124,6 +124,9 @@ contains
         ! check host context
         call check_host_context_c(context_c)
 
+        ! return an energy and, if requested, define the Fock matrix for the first
+        ! particle channel only, since the number of channels does not reach the C
+        ! function, and no test requests it from this mock
         energy = dm_ao(1)
         if (present(fock)) fock(:n_ao**2) = dm_ao(:n_ao**2)
         error = 0
@@ -1594,8 +1597,8 @@ contains
             test_evaluate_dm_cs_f_wrapper = .false.
         end if
 
-        ! check that the wrapper handed the host context to the C function also when
-        ! it failed or returned no response function
+        ! check that the wrapper handed the host context to the C function also when it
+        ! failed or returned no response function
         if (.not. host_context_reached("evaluate_dm_cs_f_wrapper")) &
             test_evaluate_dm_cs_f_wrapper = .false.
 
@@ -1689,8 +1692,8 @@ contains
             test_evaluate_dm_os_f_wrapper = .false.
         end if
 
-        ! check that the wrapper handed the host context to the C function also when
-        ! it failed or returned no response function
+        ! check that the wrapper handed the host context to the C function also when it
+        ! failed or returned no response function
         if (.not. host_context_reached("evaluate_dm_os_f_wrapper")) &
             test_evaluate_dm_os_f_wrapper = .false.
 
