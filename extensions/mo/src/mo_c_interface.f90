@@ -96,7 +96,7 @@ contains
         n_ao = int(n_ao_c, kind=ip)
         n_mo = int(n_mo_c, kind=ip)
         if (n_particle >= 1 .and. n_particle <= 2) then
-            n_occ = int(n_occ_c(:n_particle), kind=ip)
+            allocate(n_occ, source=int(n_occ_c(:n_particle), kind=ip))
         else
             allocate(n_occ(0))
         end if
@@ -120,9 +120,9 @@ contains
         ! bounds; the sanity check rejects invalid dimensions
         if (present(orbsym_c) .and. n_particle >= 1 .and. n_particle <= 2 .and. &
             n_mo >= 1) then
-            orbsym = reshape(int(orbsym_c(:n_mo * n_particle), kind=ip), &
-                             [n_mo, n_particle])
-            if (n_particle == 1) orbsym_1d = orbsym(:, 1)
+            allocate(orbsym, source=reshape( &
+                int(orbsym_c(:n_mo * n_particle), kind=ip), [n_mo, n_particle]))
+            if (n_particle == 1) allocate(orbsym_1d, source=orbsym(:, 1))
         end if
 
         ! the object rotates the host's MO coefficients in place

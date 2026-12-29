@@ -191,7 +191,7 @@ contains
 
             integer(ip) :: n, i, j
             integer(ip), allocatable :: idx(:)
-            logical, allocatable :: done(:)
+            logical :: done(size(block_irreps))
 
             ! dimension of the matrix
             n = size(block_irreps, kind=ip)
@@ -210,7 +210,7 @@ contains
             ! returns for small matrices, so that a transposed rotation cannot go
             ! unnoticed
             allocate(eigvecs(n, n), source=0.0_rp)
-            allocate(done(n), source=.false.)
+            done = .false.
             do i = 1, n
                 if (done(i)) cycle
                 idx = pack([(j, j=1, n)], block_irreps == block_irreps(i))
@@ -428,7 +428,7 @@ contains
         type(mo_channel_type), intent(in) :: channels(:)
         integer(ip), intent(in) :: n_mo
         logical, intent(in) :: to_eigenbasis
-        real(rp), allocatable :: rotated(:)
+        real(rp) :: rotated(size(x))
 
         real(rp) :: x_full(n_mo, n_mo, size(channels)), &
                     rotated_full(n_mo, n_mo, size(channels))
@@ -909,8 +909,8 @@ contains
         type(mo_settings_type) :: settings, expected_settings
         type(test_context_type), target :: context
         type(extension_level_type), pointer :: level, other_level
-        integer(ip) :: n_particle, n_param, i_sym, i_case, k, error
-        integer(ip) :: irreps(n_mo, n_particle_ref)
+        integer(ip) :: n_particle, n_param, i_sym, i_case, k, error, &
+                       irreps(n_mo, n_particle_ref)
         logical :: owned, stored
         logical, allocatable :: same_irrep(:, :)
         character(len=45), parameter :: case_names_factory(4) = &
@@ -2291,8 +2291,10 @@ contains
         real(rp) :: fock_ao(n_ao, n_ao, n_particle_ref), &
                     fock_mo(n_mo, n_mo, n_particle_ref), &
                     diag_diff(n_mo, n_mo, n_particle_ref), shell_scale, &
-                    rot_mo_coeff(n_ao, n_mo, 1), energy
-        real(rp), allocatable :: expected_h_diag(:), kappa(:), fd_grad(:)
+                    rot_mo_coeff(n_ao, n_mo, 1), energy, &
+                    kappa(n_occ_ref(1) * (n_mo - n_occ_ref(1))), &
+                    fd_grad(n_occ_ref(1) * (n_mo - n_occ_ref(1)))
+        real(rp), allocatable :: expected_h_diag(:)
         integer(ip), allocatable :: n_occ(:)
         integer(ip) :: n_particle, n_occ_k, i, j, k, i_case, i_sign
         character(len=:), allocatable :: case_name
@@ -2384,7 +2386,6 @@ contains
         call setup_mo_object(mo, mo_coeff(:, :, :1), ao_overlap, n_occ_ref(:1))
         fock_ao(:, :, 1) = generate_random_symm_matrix(n_ao)
         call mo%calculate_grad_h_diag(fock_ao(:, :, :1))
-        allocate(kappa(mo%n_param), fd_grad(mo%n_param))
         do k = 1, mo%n_param
             fd_grad(k) = 0.0_rp
             do i_sign = -1, 1, 2
@@ -2682,7 +2683,7 @@ contains
         !
         use otr_common_unit_tests, only: level_context, diagonal_matrix
         use otr_mo, only: mo_type
-        use otr_mo_test_reference, only: n_mo
+        use otr_mo_test_reference, only: n_mo, n_param
         use otr_common_test_reference, only: n_occ
         use opentrustregion_unit_tests, only: test_context_type, setup_settings
 
@@ -2690,8 +2691,8 @@ contains
         integer(ip), parameter :: n_extra = 3
 
         type(mo_type), allocatable, target :: mo
-        real(rp), allocatable :: trial_vectors(:, :), expected(:, :), pairs(:), &
-                                 unit_vector(:)
+        real(rp) :: trial_vectors(n_param, n_extra), expected(n_param, n_extra), &
+                    pairs(n_param), unit_vector(n_param)
         integer(ip) :: error, i, j, k, ivec, min_idx
 
         ! assume tests pass
@@ -2710,7 +2711,6 @@ contains
         ! pairs in increasing order of the negative ones, rotated out of the
         ! eigenbasis, with vanishing slots once no pair is negative any more
         pairs = ref_hess_eigval_pairs_mo(mo%mo_channels)
-        allocate(expected(size(pairs), n_extra), unit_vector(size(pairs)))
         expected = 0.0_rp
         do ivec = 1, n_extra
             min_idx = minloc(pairs, dim=1)
@@ -2729,7 +2729,6 @@ contains
         end if
 
         ! call routine and determine if the trial vectors are correct
-        allocate(trial_vectors(mo%n_param, n_extra))
         call mo%get_extra_trial_vectors(trial_vectors, error, level_context(mo, 1_ip))
         if (error /= 0) then
             write(stderr, *) "test_get_extra_trial_vectors_mo failed: Produced error."

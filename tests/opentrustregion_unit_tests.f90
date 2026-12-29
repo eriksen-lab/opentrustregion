@@ -2389,8 +2389,9 @@ contains
                                  left_eigvecs(:, :)
 
         integer(ip) :: n, lwork, info, i
-        real(rp), allocatable :: work(:), temp(:, :)
-        complex(rp), allocatable :: left(:)
+        real(rp), allocatable :: work(:)
+        real(rp) :: temp(size(matrix, 1), size(matrix, 2))
+        complex(rp) :: left(size(left_eigvecs, 1))
         external :: dgeev
 
         n = size(matrix, 1)
@@ -2408,7 +2409,7 @@ contains
         ! perform eigendecomposition
         call dgeev("V", "V", n, temp, n, eigvals_re, eigvals_im, left_eigvecs, n, &
                    right_eigvecs, n, work, lwork, info)
-        deallocate(work, temp)
+        deallocate(work)
 
         ! scale left eigenvectors to biorthonormality, the two columns holding the real
         ! and imaginary parts of a complex eigenvector together
@@ -6577,8 +6578,7 @@ contains
                     ref_eigvals_im(n_param), left_eigvecs(n_param, n_param)
         real(rp), allocatable :: trial_space(:, :)
         integer(ip) :: error, i, j, min_idx, i_case
-        logical :: sorted(n_param)
-        logical :: converged
+        logical :: sorted(n_param), converged
         procedure(hess_x_type), pointer :: hess_x_funptr
         type(stability_settings_type) :: settings
         type(stability_state_type), target :: state
@@ -6988,11 +6988,10 @@ contains
             ! this function returns the first unit vectors of the given number
             !
             integer(ip), intent(in) :: n_vectors
-            real(rp), allocatable :: vectors(:, :)
+            real(rp) :: vectors(n_param, n_vectors)
 
             integer(ip) :: i_vector
 
-            allocate(vectors(n_param, n_vectors))
             vectors = 0.0_rp
             do i_vector = 1, n_vectors
                 vectors(i_vector, i_vector) = 1.0_rp
@@ -7711,7 +7710,7 @@ contains
         !
         use opentrustregion_core, only: orthogonal_projection
 
-        real(rp), dimension(n_param) :: vector, direction, complement
+        real(rp) :: vector(n_param), direction(n_param), complement(n_param)
 
         ! assume tests pass
         test_orthogonal_projection = .true.
@@ -7748,9 +7747,9 @@ contains
 
         type(solver_settings_type) :: settings
         procedure(hess_x_type), pointer :: hess_x_funptr
-        real(rp), dimension(n_param) :: vector, solution, corr_vector, hess_vector, &
-                                        proj_vector, expected_corr_vector
-        real(rp) :: eigval
+        real(rp) :: vector(n_param), solution(n_param), corr_vector(n_param), &
+                    hess_vector(n_param), proj_vector(n_param), &
+                    expected_corr_vector(n_param), eigval
         integer(ip) :: error, n_hess_x
         type(hartmann6d_context_type), target :: context
         type(hartmann6d_fault_context_type), target :: fault_context
@@ -7833,13 +7832,13 @@ contains
 
         type(solver_settings_type) :: settings
         procedure(hess_x_type), pointer :: hess_x_funptr
-        real(rp), dimension(n_param) :: rhs, solution, vector, hess_vector, &
-                                        corr_vector, guess
-        real(rp) :: mu
+        real(rp) :: rhs(n_param), solution(n_param), vector(n_param), &
+                    hess_vector(n_param), corr_vector(n_param), guess(n_param), mu
         real(rp), parameter :: minres_tol = 1e-14_rp, large_r_tol = 1e-8_rp
         integer(ip), parameter :: n_large = 50
-        real(rp), dimension(n_large) :: large_rhs, large_solution, large_vector, &
-                                        large_hess_vector, large_residual
+        real(rp) :: large_rhs(n_large), large_solution(n_large), &
+                    large_vector(n_large), large_hess_vector(n_large), &
+                    large_residual(n_large)
         integer(ip) :: error, i, n_hess_x, n_iter
         type(hartmann6d_context_type), target :: context
         type(quadratic_context_type), target :: quadratic_context
@@ -8142,9 +8141,9 @@ contains
         type(solver_settings_type) :: settings
         procedure(hess_x_type), pointer :: hess_x_funptr
         real(rp), allocatable :: red_space_basis(:, :), h_basis(:, :)
-        real(rp), dimension(n_param) :: residual, h_diag, solution, expected_vec, &
-                                        eigvals
-        real(rp) :: initial_basis(n_param, 2), eigvecs(n_param, n_param), &
+        real(rp) :: residual(n_param), h_diag(n_param), solution(n_param), &
+                    expected_vec(n_param), eigvals(n_param), &
+                    initial_basis(n_param, 2), eigvecs(n_param, n_param), &
                     proj_shifted_hess(n_param, n_param), level_shift, eigval
         integer(ip) :: error, i, n_calls, n_hess_x
 
@@ -8672,12 +8671,12 @@ contains
                 [character(len=18) :: "davidson_ls", "jacobi-davidson_ls"]
         type(solver_settings_type) :: settings
         type(solver_state_type), target :: state
-        real(rp) :: func, grad_norm, mu, solution_norm, pred_func_diff, &
-                    ref_pred_func_diff, noise, residual_tol
-        real(rp), dimension(n_param) :: grad, h_diag, solution, newton_solution, eigvals
-        real(rp) :: rotation(n_param, n_param), h_diag_stagnation(n_stagnation), &
-                    solution_stagnation(n_stagnation), double_well_grad(2), &
-                    double_well_h_diag(2), double_well_solution(2)
+        real(rp) :: &
+            func, grad_norm, mu, solution_norm, pred_func_diff, ref_pred_func_diff, &
+            noise, residual_tol, grad(n_param), h_diag(n_param), solution(n_param), &
+            newton_solution(n_param), eigvals(n_param), rotation(n_param, n_param), &
+            h_diag_stagnation(n_stagnation), solution_stagnation(n_stagnation), &
+            double_well_grad(2), double_well_h_diag(2), double_well_solution(2)
         integer(ip) :: i, i_solver, i_case, n_micro_ref, error, fault_kind
         procedure(obj_func_type), pointer :: obj_func_funptr
         procedure(hess_x_type), pointer :: hess_x_funptr
@@ -9490,8 +9489,8 @@ contains
 
         real(rp) :: func, ratio, solution_norm, metric_norm, pred_func_diff, &
                     ref_pred_func_diff, double_well_grad(2), double_well_h_diag(2), &
-                    double_well_solution(2)
-        real(rp), dimension(n_param) :: grad, h_diag, solution
+                    double_well_solution(2), grad(n_param), h_diag(n_param), &
+                    solution(n_param)
         integer(ip) :: i, i_case, error, fault_kind
         logical :: unresolved_step
         procedure(obj_func_type), pointer :: obj_func_funptr
