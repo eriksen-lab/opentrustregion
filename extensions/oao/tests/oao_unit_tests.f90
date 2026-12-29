@@ -961,7 +961,8 @@ contains
             oao_sanity_case_type( &
                 [3, 3, 1], [3, 3], 1, 3, .true., "valid closed-shell dimensions"), &
             oao_sanity_case_type( &
-                [n_ao_max, n_ao_max, 1], [n_ao_max, n_ao_max], 1, n_ao_max, .true., &
+                [integer(ip) :: n_ao_max, n_ao_max, 1], &
+                [integer(ip) :: n_ao_max, n_ao_max], 1, n_ao_max, .true., &
                 "valid closed-shell dimensions with the most AOs"), &
             oao_sanity_case_type( &
                 [3, 3, 2], [3, 3], 2, 3, .true., "valid open-shell dimensions"), &
@@ -979,7 +980,8 @@ contains
                 [integer(ip) :: huge(1_ip), huge(1_ip)], 1, huge(1_ip), .false., &
                 "number of AOs too large for the integers"), &
             oao_sanity_case_type( &
-                [n_ao_max, n_ao_max, 2], [n_ao_max, n_ao_max], 2, n_ao_max, .false., &
+                [integer(ip) :: n_ao_max, n_ao_max, 2], &
+                [integer(ip) :: n_ao_max, n_ao_max], 2, n_ao_max, .false., &
                 "number of AOs too large for two particle channels"), &
             oao_sanity_case_type( &
                 [2, 2, 1], [3, 3], 1, 3, .false., &
