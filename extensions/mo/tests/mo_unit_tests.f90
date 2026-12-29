@@ -1247,6 +1247,11 @@ contains
             character(len=54) :: name
         end type
 
+        ! largest number of AOs for which the integers of the library can count the
+        ! elements of the matrices of a single particle channel
+        integer(ip), parameter :: n_ao_max = &
+            int(sqrt(real(huge(1_ip), kind=rp)), kind=ip)
+
         ! every invalid case fails a single check, except where a failed check implies
         ! another: no MO fits into a vanishing number of AOs, and vanishing numbers of
         ! MOs or particle channels leave no occupied-virtual rotation
@@ -1256,6 +1261,10 @@ contains
             mo_sanity_case_type( &
                 [4, 3, 1], [4, 4], [1, 0, 0], 1, 1, 4, 3, .true., &
                 "valid closed-shell dimensions with fewer MOs than AOs"), &
+            mo_sanity_case_type( &
+                [n_ao_max, n_ao_max, 1], [n_ao_max, n_ao_max], [1, 0, 0], 1, 1, &
+                n_ao_max, n_ao_max, .true., &
+                "valid closed-shell dimensions with the most AOs"), &
             mo_sanity_case_type( &
                 [3, 3, 2], [3, 3], [2, 0, 0], 2, 2, 3, 3, .true., &
                 "valid open-shell dimensions with as many MOs as AOs"), &
@@ -1281,6 +1290,10 @@ contains
                 [integer(ip) :: huge(1_ip), huge(1_ip), 1], &
                 [integer(ip) :: huge(1_ip), huge(1_ip)], [1, 0, 0], 1, 1, huge(1_ip), &
                 huge(1_ip), .false., "number of AOs too large for the integers"), &
+            mo_sanity_case_type( &
+                [n_ao_max, n_ao_max, 2], [n_ao_max, n_ao_max], [1, 1, 0], 2, 2, &
+                n_ao_max, n_ao_max, .false., &
+                "number of AOs too large for two particle channels"), &
             mo_sanity_case_type( &
                 [3, 3, 2], [3, 3], [1, 0, 0], 1, 2, 3, 3, .false., &
                 "single occupation for two particle channels"), &
