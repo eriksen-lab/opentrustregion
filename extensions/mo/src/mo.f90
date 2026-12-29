@@ -108,7 +108,8 @@ contains
         ! call common setup with the closed-shell density matrix evaluating function,
         ! passing the irreps of the MOs only if they are given
         mo_coeff_3d(1:size(mo_coeff, 1), 1:size(mo_coeff, 2), 1:1) => mo_coeff
-        if (present(orbsym)) orbsym_2d = reshape(orbsym, [size(orbsym, kind=ip), 1_ip])
+        if (present(orbsym)) &
+            allocate(orbsym_2d, source=reshape(orbsym, [size(orbsym, kind=ip), 1_ip]))
         evaluate_dm_os => null()
         call mo_factory_common( &
             mo_coeff_3d, ao_overlap, [n_occ], n_particle, n_ao, n_mo, evaluate_dm_cs, &
@@ -217,7 +218,7 @@ contains
 
         ! irreps of the MOs of every particle channel
         if (present(orbsym)) then
-            irreps = orbsym
+            allocate(irreps, source=orbsym)
         else
             allocate(irreps(n_mo, n_particle), source=0_ip)
         end if
@@ -500,15 +501,11 @@ contains
                     self%evaluate_dm_os, self%dm_ao, self%energy, self%settings, &
                     self%error_origin, error, fock_ao, self%get_response_os)
             end if
-            if (error /= 0) then
-                deallocate(fock_ao)
-                return
-            end if
+            if (error /= 0) return
 
             ! calculate gradient, Hessian diagonal and static part of the Hessian from
             ! the Fock matrix in the AO basis
             call self%calculate_grad_h_diag(fock_ao)
-            deallocate(fock_ao)
 
             ! the rotated orbitals and their response have been evaluated
             self%evaluation_stale = .false.
@@ -577,7 +574,8 @@ contains
             n_occ = self%mo_channels(i)%n_occ
             n_virt = self%mo_channels(i)%n_virt
             if (n_occ == 0 .or. n_virt == 0) cycle
-            x_block = unpack_ov(x(rows(1, i):rows(2, i)), self%mo_channels(i))
+            allocate(x_block, &
+                     source=unpack_ov(x(rows(1, i):rows(2, i)), self%mo_channels(i)))
             allocate(temp(n_occ, n_ao))
             call dgemm("N", "T", n_occ, n_ao, n_virt, 1.0_rp, x_block, n_occ, &
                        self%mo_coeff(:, n_occ + 1:, i), n_ao, 0.0_rp, temp, n_occ)
@@ -620,7 +618,6 @@ contains
                 shell_scale * pack_ov(hess_x_block, self%mo_channels(i))
             deallocate(temp, hess_x_block)
         end do
-        deallocate(fock_response)
 
     end subroutine hess_x_mo
 
@@ -670,6 +667,9 @@ contains
 
         ! rows of every particle channel in the parameter vector
         rows = mo_param_rows(self%mo_channels)
+
+        ! allocate the Fock matrix in the MO basis
+        allocate(fock_mo(self%n_mo, self%n_mo))
 
         do k = 1, self%n_particle
             n_occ = self%mo_channels(k)%n_occ
@@ -789,7 +789,9 @@ contains
             n_occ = self%mo_channels(i)%n_occ
             n_virt = self%mo_channels(i)%n_virt
             if (n_occ == 0 .or. n_virt == 0) cycle
-            ov_block = unpack_ov(vector(rows(1, i):rows(2, i)), self%mo_channels(i))
+            allocate( &
+                ov_block, &
+                source=unpack_ov(vector(rows(1, i):rows(2, i)), self%mo_channels(i)))
             allocate(temp(n_occ, n_virt))
             call dgemm("T", "N", n_occ, n_virt, n_occ, 1.0_rp, &
                        self%mo_channels(i)%occ_eigvecs, n_occ, ov_block, n_occ, &
@@ -834,7 +836,9 @@ contains
             n_occ = self%mo_channels(i)%n_occ
             n_virt = self%mo_channels(i)%n_virt
             if (n_occ == 0 .or. n_virt == 0) cycle
-            ov_block = unpack_ov(vector(rows(1, i):rows(2, i)), self%mo_channels(i))
+            allocate( &
+                ov_block, &
+                source=unpack_ov(vector(rows(1, i):rows(2, i)), self%mo_channels(i)))
             allocate(temp(n_occ, n_virt))
             call dgemm("N", "N", n_occ, n_virt, n_occ, 1.0_rp, &
                        self%mo_channels(i)%occ_eigvecs, n_occ, ov_block, n_occ, &
@@ -974,7 +978,7 @@ contains
         n_mo = size(mo_coeff, 2, kind=ip)
 
         ! rows of every particle channel in the parameter vector
-        rows = mo_param_rows(mo_channels)
+        allocate(rows, source=mo_param_rows(mo_channels))
 
         allocate(rotated(n_ao, n_mo), overlap_rotated(n_ao, n_mo), metric(n_mo, n_mo))
         do i = 1, size(mo_channels, kind=ip)
@@ -1085,7 +1089,8 @@ contains
             n_occ = mo_channels(i)%n_occ
             n_virt = mo_channels(i)%n_virt
             if (n_occ == 0 .or. n_virt == 0) cycle
-            x_block = unpack_ov(x(rows(1, i):rows(2, i)), mo_channels(i))
+            allocate(x_block, &
+                     source=unpack_ov(x(rows(1, i):rows(2, i)), mo_channels(i)))
             allocate(hess_x_block(n_occ, n_virt))
             call dgemm("N", "N", n_occ, n_virt, n_virt, 1.0_rp, x_block, n_occ, &
                        mo_channels(i)%fock_vv, n_virt, 0.0_rp, hess_x_block, n_occ)
@@ -1121,7 +1126,6 @@ contains
                    0.0_rp, temp, n_ao)
         call dgemm("T", "N", n_mo, n_mo, n_ao, 1.0_rp, coeff, n_ao, temp, n_ao, &
                    0.0_rp, transformed, n_mo)
-        deallocate(temp)
 
     end function mo_transform
 

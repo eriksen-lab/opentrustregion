@@ -788,7 +788,6 @@ contains
             call copy_state_to_c(callbacks)
             call callbacks%logger(message_c, callbacks%host_context)
         end select
-        deallocate(message_c)
 
     end subroutine logger_f_wrapper
 

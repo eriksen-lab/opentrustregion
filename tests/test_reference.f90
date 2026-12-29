@@ -1378,8 +1378,7 @@ contains
         class(*), intent(in), pointer :: context
         logical :: test_passed
 
-        real(rp), allocatable :: kappa(:), grad(:), h_diag(:)
-        real(rp) :: func
+        real(rp) :: kappa(n_param), func, grad(n_param), h_diag(n_param)
         integer(ip) :: error
         procedure(hess_x_type), pointer :: hess_x_funptr
 
@@ -1393,9 +1392,6 @@ contains
             test_passed = .false.
             return
         end if
-
-        ! allocate arrays
-        allocate(kappa(n_param), grad(n_param), h_diag(n_param))
 
         ! initialize orbital update
         kappa = 1.0_rp
@@ -1431,9 +1427,6 @@ contains
             test_passed = .false.
         end if
 
-        ! deallocate arrays
-        deallocate(kappa, grad, h_diag)
-
         ! test returned Hessian linear transformation, the function pointer is only
         ! defined if the orbital update did not produce an error
         if (error == 0) then
@@ -1457,8 +1450,7 @@ contains
         logical :: test_passed
 
         procedure(update_orbs_c_type), pointer :: update_orbs_funptr
-        real(c_rp), allocatable :: kappa(:), grad(:), h_diag(:)
-        real(c_rp) :: func
+        real(c_rp) :: kappa(n_param), func, grad(n_param), h_diag(n_param)
         integer(c_ip) :: error
         type(c_funptr) :: hess_x_c_funptr
 
@@ -1475,9 +1467,6 @@ contains
 
         ! convert to Fortran function pointer
         call c_f_procpointer(cptr=update_orbs_c_funptr, fptr=update_orbs_funptr)
-
-        ! allocate arrays
-        allocate(kappa(n_param), grad(n_param), h_diag(n_param))
 
         ! initialize orbital update
         kappa = 1.0_c_rp
@@ -1513,9 +1502,6 @@ contains
             test_passed = .false.
         end if
 
-        ! deallocate arrays
-        deallocate(kappa, grad, h_diag)
-
         ! test returned Hessian linear transformation, the function pointer is only
         ! defined if the orbital update did not produce an error
         if (error == 0) then
@@ -1540,8 +1526,7 @@ contains
         real(rp), intent(in), optional :: factor
         logical :: test_passed
 
-        real(rp), allocatable :: x(:), hess_x(:)
-        real(rp) :: expected_factor
+        real(rp) :: x(n_param), hess_x(n_param), expected_factor
         integer(ip) :: error
 
         ! assume tests pass
@@ -1555,9 +1540,6 @@ contains
             test_passed = .false.
             return
         end if
-
-        ! allocate arrays
-        allocate(x(n_param), hess_x(n_param))
 
         ! initialize trial vector
         x = 1.0_rp
@@ -1580,9 +1562,6 @@ contains
             test_passed = .false.
         end if
 
-        ! deallocate arrays
-        deallocate(x, hess_x)
-
     end function check_hess_x_funptr
 
     function check_hess_x_c_funptr(hess_x_c_funptr, test_name, message, context_c) &
@@ -1599,7 +1578,7 @@ contains
         logical :: test_passed
 
         procedure(hess_x_c_type), pointer :: hess_x_funptr_c
-        real(c_rp), allocatable :: x(:), hess_x(:)
+        real(c_rp) :: x(n_param), hess_x(n_param)
         integer(c_ip) :: error
 
         ! assume tests pass
@@ -1616,9 +1595,6 @@ contains
 
         ! convert to Fortran function pointer
         call c_f_procpointer(cptr=hess_x_c_funptr, fptr=hess_x_funptr_c)
-
-        ! allocate arrays
-        allocate(x(n_param), hess_x(n_param))
 
         ! initialize trial vector
         x = 1.0_c_rp
@@ -1639,9 +1615,6 @@ contains
             test_passed = .false.
         end if
 
-        ! deallocate arrays
-        deallocate(x, hess_x)
-
     end function check_hess_x_c_funptr
 
     function check_obj_func_funptr(obj_func_funptr, test_name, message, context) &
@@ -1656,8 +1629,7 @@ contains
         class(*), intent(in), pointer :: context
         logical :: test_passed
 
-        real(rp), allocatable :: kappa(:)
-        real(rp) :: func
+        real(rp) :: kappa(n_param), func
         integer(ip) :: error
 
         ! assume tests pass
@@ -1670,9 +1642,6 @@ contains
             test_passed = .false.
             return
         end if
-
-        ! allocate arrays
-        allocate(kappa(n_param))
 
         ! initialize parameters
         kappa = 1.0_rp
@@ -1693,9 +1662,6 @@ contains
             test_passed = .false.
         end if
 
-        ! deallocate arrays
-        deallocate(kappa)
-
     end function check_obj_func_funptr
 
     function check_obj_func_c_funptr(obj_func_c_funptr, test_name, message, context_c) &
@@ -1711,8 +1677,7 @@ contains
         logical :: test_passed
 
         procedure(obj_func_c_type), pointer :: obj_func_funptr
-        real(c_rp), allocatable :: kappa(:)
-        real(c_rp) :: func
+        real(c_rp) :: kappa(n_param), func
         integer(c_ip) :: error
 
         ! assume tests pass
@@ -1728,9 +1693,6 @@ contains
 
         ! convert to Fortran function pointer
         call c_f_procpointer(cptr=obj_func_c_funptr, fptr=obj_func_funptr)
-
-        ! allocate arrays
-        allocate(kappa(n_param))
 
         ! initialize parameters
         kappa = 1.0_c_rp
@@ -1751,9 +1713,6 @@ contains
             test_passed = .false.
         end if
 
-        ! deallocate arrays
-        deallocate(kappa)
-
     end function check_obj_func_c_funptr
 
     function check_precond_funptr(precond_funptr, test_name, message, context) &
@@ -1768,7 +1727,7 @@ contains
         class(*), intent(in), pointer :: context
         logical :: test_passed
 
-        real(rp), allocatable :: residual(:), precond_residual(:)
+        real(rp) :: residual(n_param), precond_residual(n_param)
         integer(ip) :: error
 
         ! assume tests pass
@@ -1781,9 +1740,6 @@ contains
             test_passed = .false.
             return
         end if
-
-        ! allocate arrays
-        allocate(residual(n_param), precond_residual(n_param))
 
         ! initialize residual
         residual = 1.0_rp
@@ -1804,9 +1760,6 @@ contains
             test_passed = .false.
         end if
 
-        ! deallocate arrays
-        deallocate(residual, precond_residual)
-
     end function check_precond_funptr
 
     function check_precond_c_funptr(precond_c_funptr, test_name, message, context_c) &
@@ -1822,7 +1775,7 @@ contains
         logical :: test_passed
 
         procedure(precond_c_type), pointer :: precond_funptr
-        real(c_rp), allocatable :: residual(:), precond_residual(:)
+        real(c_rp) :: residual(n_param), precond_residual(n_param)
         integer(c_ip) :: error
 
         ! assume tests pass
@@ -1838,9 +1791,6 @@ contains
 
         ! convert to Fortran function pointer
         call c_f_procpointer(cptr=precond_c_funptr, fptr=precond_funptr)
-
-        ! allocate arrays
-        allocate(residual(n_param), precond_residual(n_param))
 
         ! initialize residual
         residual = 1.0_c_rp
@@ -1861,9 +1811,6 @@ contains
             test_passed = .false.
         end if
 
-        ! deallocate arrays
-        deallocate(residual, precond_residual)
-
     end function check_precond_c_funptr
 
     function check_project_funptr(project_funptr, test_name, message, context) &
@@ -1878,7 +1825,7 @@ contains
         class(*), intent(in), pointer :: context
         logical :: test_passed
 
-        real(rp), allocatable :: vector(:)
+        real(rp) :: vector(n_param)
         integer(ip) :: error
 
         ! assume tests pass
@@ -1891,9 +1838,6 @@ contains
             test_passed = .false.
             return
         end if
-
-        ! allocate arrays
-        allocate(vector(n_param))
 
         ! initialize vector
         vector = 1.0_rp
@@ -1914,9 +1858,6 @@ contains
             test_passed = .false.
         end if
 
-        ! deallocate arrays
-        deallocate(vector)
-
     end function check_project_funptr
 
     function check_project_c_funptr(project_c_funptr, test_name, message, context_c) &
@@ -1932,7 +1873,7 @@ contains
         logical :: test_passed
 
         procedure(project_c_type), pointer :: project_funptr
-        real(c_rp), allocatable :: vector(:)
+        real(c_rp) :: vector(n_param)
         integer(c_ip) :: error
 
         ! assume tests pass
@@ -1948,9 +1889,6 @@ contains
 
         ! convert to Fortran function pointer
         call c_f_procpointer(cptr=project_c_funptr, fptr=project_funptr)
-
-        ! allocate arrays
-        allocate(vector(n_param))
 
         ! initialize vector
         vector = 1.0_c_rp
@@ -1971,9 +1909,6 @@ contains
             test_passed = .false.
         end if
 
-        ! deallocate arrays
-        deallocate(vector)
-
     end function check_project_c_funptr
 
     function check_get_extra_trial_vectors_funptr( &
@@ -1989,7 +1924,7 @@ contains
         class(*), intent(in), pointer :: context
         logical :: test_passed
 
-        real(rp), allocatable :: trial_vectors(:, :)
+        real(rp) :: trial_vectors(n_param, n_extra_trial_vectors)
         integer(ip) :: error, i
 
         ! assume tests pass
@@ -2002,9 +1937,6 @@ contains
             test_passed = .false.
             return
         end if
-
-        ! allocate arrays
-        allocate(trial_vectors(n_param, n_extra_trial_vectors))
 
         ! call extra trial vector function
         call get_extra_trial_vectors_funptr(trial_vectors, error, context)
@@ -2040,7 +1972,7 @@ contains
 
         procedure(get_extra_trial_vectors_c_type), pointer :: &
             get_extra_trial_vectors_funptr
-        real(c_rp), allocatable :: trial_vectors(:, :)
+        real(c_rp) :: trial_vectors(n_param, n_extra_trial_vectors)
         integer(c_ip) :: error
         integer(ip) :: i
 
@@ -2058,9 +1990,6 @@ contains
         ! convert to Fortran function pointer
         call c_f_procpointer(cptr=get_extra_trial_vectors_c_funptr, &
                              fptr=get_extra_trial_vectors_funptr)
-
-        ! allocate arrays
-        allocate(trial_vectors(n_param, n_extra_trial_vectors))
 
         ! call extra trial vector function
         error = get_extra_trial_vectors_funptr(trial_vectors, n_extra_trial_vectors_c, &

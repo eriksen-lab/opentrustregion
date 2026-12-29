@@ -102,6 +102,8 @@ extension.
   does (`--all --fix` needs explicit paths). It also checks untracked `.f90` files in full,
   so move scratch copies out of the tree before `--fix`. Statements containing a comment,
   `;` or a continuation line starting with `&` are never reflowed; shorten them by hand.
+- Array shapes follow the names (`x(n_param), hess_x(n_param)`), never a `dimension`
+  attribute.
 - Comment blocks (Fortran and Python) fill every line up to 87 columns; only the last line
   of a block may reach 88. Keep deliberate breaks, such as before a list. No tool rewraps
   comments, so check blocks you edited.
@@ -143,6 +145,15 @@ cmake -S . -B /tmp/build_ilp64 -DINTEGER_SIZE=8 \
 cmake --build /tmp/build_ilp64
 find /tmp/build_ilp64 -name '*.o' | xargs nm -u | awk '{print $NF}' | grep -E '^_?[dz][a-z0-9]+_$'   # must print nothing
 ```
+
+**Local arrays in production code** whose size grows with the problem (parameters, AOs,
+orbitals) are allocatable, so that they live on the heap rather than on the stack, where
+Intel compilers and `-fstack-arrays` put automatic arrays. Arrays of subspace, history or
+particle-channel size and function results keep their explicit shape. Allocatable local
+arrays are allocated explicitly, with `source=` where they start from a value and `mold=`
+where they take another array's shape, never on assignment, for which gfortran warns about
+uninitialized descriptor fields. They are freed on return, so a `deallocate` only lowers
+the peak memory or precedes a reallocation, never directly before the procedure returns.
 
 ## Testing
 
@@ -220,6 +231,9 @@ inputs or expected values.
 - Prefer generated data (`generate_random_*`, `random_number`). Hand-typed values only
   where the expected result depends on them; keep structure (block-diagonal etc.) where
   production has it, randomized within.
+- Arrays have explicit shape, since test sizes are small. They are allocatable only where
+  the shape is not known at the declaration, such as when it changes between the cases of
+  a loop, or where an allocatable dummy or what a mock records needs it.
 - Dimensions: import the shared ones (`otr_common_test_reference`, the OAO and MO
   reference modules; in the core the Hartmann `n_param` of `opentrustregion_unit_tests.f90`
   and the C-fixture `n_param` of `test_reference.f90`) instead of redeclaring them.

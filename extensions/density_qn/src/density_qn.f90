@@ -644,7 +644,7 @@ contains
                  rot_dm_hist(self%n_hist, self%n_hist, n_particle))
         call self%rotate_trial(kappa, rot_dm_ao, rot_dm_hist, error)
         if (error /= 0) return
-        if (add_to_history) dm_triangle = upper_to_triangle(rot_dm_hist)
+        if (add_to_history) allocate(dm_triangle, source=upper_to_triangle(rot_dm_hist))
         deallocate(rot_dm_hist)
 
         ! calculate mean-field energy
@@ -672,11 +672,14 @@ contains
 
         ! add the point to the history, its potentials taken to the triangles of the
         ! history basis one at a time, each freed once it is taken
-        v_coulomb_triangle = upper_to_triangle(self%to_history_basis(v_coulomb_ao))
+        allocate(v_coulomb_triangle, &
+                 source=upper_to_triangle(self%to_history_basis(v_coulomb_ao)))
         deallocate(v_coulomb_ao)
-        v_exchange_triangle = upper_to_triangle(self%to_history_basis(v_exchange_ao))
+        allocate(v_exchange_triangle, &
+                 source=upper_to_triangle(self%to_history_basis(v_exchange_ao)))
         deallocate(v_exchange_ao)
-        v_nonlinear_triangle = upper_to_triangle(self%to_history_basis(v_nonlinear_ao))
+        allocate(v_nonlinear_triangle, &
+                 source=upper_to_triangle(self%to_history_basis(v_nonlinear_ao)))
         deallocate(v_nonlinear_ao)
         call prepend(self%history, dm_triangle, v_coulomb_triangle, &
                      v_exchange_triangle, v_nonlinear_triangle, kappa)
@@ -774,10 +777,7 @@ contains
                     self%settings, self%error_origin, error, fock_ao, v_coulomb_ao, &
                     v_exchange_ao, v_nonlinear_ao)
             end if
-            if (error /= 0) then
-                deallocate(fock_ao, v_coulomb_ao, v_exchange_ao, v_nonlinear_ao)
-                return
-            end if
+            if (error /= 0) return
 
             ! calculate gradient, Hessian diagonal and static part of the Hessian from
             ! the Fock matrix in the basis the orbital object represents the density
@@ -885,8 +885,9 @@ contains
         ! error grows with the step length, and to none without a non-linear response,
         ! as for Hartree-Fock, so that the system is omitted like the exact-exchange
         ! term of a functional without exact exchange
-        keep_nonlinear = history_step_mask(dm_cols, self%history_window()) .and. &
-                         .not. no_nonlinear
+        allocate(keep_nonlinear, &
+                 source=history_step_mask(dm_cols, self%history_window()) .and. &
+                 .not. no_nonlinear)
         call factorize_history(dm_cols, chol_nonlinear, map_nonlinear, &
                                n_acc_nonlinear, keep_nonlinear)
 
@@ -1043,8 +1044,8 @@ contains
         ! number of history entries and rows of the particle channels in the history
         ! and packed columns
         n_list = size(self%history, kind=ip)
-        history_rows = self%history_channel_rows()
-        packed_rows = self%packed_channel_rows()
+        allocate(history_rows, source=self%history_channel_rows())
+        allocate(packed_rows, source=self%packed_channel_rows())
 
         ! partition of the current point into occupied and virtual space in the history
         ! basis, with which the differences are packed into parameters
@@ -1057,8 +1058,8 @@ contains
         ! freed in turn, and copy the rows of the individual spin channels, which are
         ! factorized per channel
         call self%difference_columns(dm=dm_cols)
-        dm_cols1 = dm_cols(history_rows(1, 1):history_rows(2, 1), :)
-        dm_cols2 = dm_cols(history_rows(1, 2):history_rows(2, 2), :)
+        allocate(dm_cols1, source=dm_cols(history_rows(1, 1):history_rows(2, 1), :))
+        allocate(dm_cols2, source=dm_cols(history_rows(1, 2):history_rows(2, 2), :))
 
         ! factorize the density-matrix-difference history once per channel which
         ! resolves linear dependencies in the history; the coupling formulas below
@@ -1086,8 +1087,9 @@ contains
         ! exact-exchange potentials, since the latter are exact at any distance from
         ! the current density and therefore take the full history, while the non-linear
         ! one describes a drifting Hessian and is fitted only to the selected entries
-        keep_nonlinear = history_step_mask(dm_cols, self%history_window()) .and. &
-                         .not. no_nonlinear
+        allocate(keep_nonlinear, &
+                 source=history_step_mask(dm_cols, self%history_window()) .and. &
+                 .not. no_nonlinear)
 
         ! MS-SR1
         if (self%settings%qn_method == "ms_sr1") then
@@ -1132,11 +1134,11 @@ contains
                 a_exchange = 0.0_rp
             else
                 call self%difference_columns(v_exchange=v_cols)
-                a_exchange = &
-                    channel_products(dm_cols, v_cols, history_rows, .true., .false.)
+                allocate(a_exchange, source=channel_products( &
+                    dm_cols, v_cols, history_rows, .true., .false.))
                 call self%pack_differences(v_cols, partition, v_packed)
                 deallocate(v_cols)
-                raw = channel_split_columns(v_packed, packed_rows)
+                allocate(raw, source=channel_split_columns(v_packed, packed_rows))
                 deallocate(v_packed)
                 call self%store_low_rank_dirs(linear_potential_dirs_block, raw, &
                                               map_comb, chol_comb, &
@@ -1151,7 +1153,9 @@ contains
             ! first linear directions; the history basis is shared by both channels, so
             ! that a potential can be moved between them
             call self%difference_columns(v_coulomb=v_cols)
-            a_coulomb = channel_products(dm_cols, v_cols, history_rows, .true., .true.)
+            allocate( &
+                a_coulomb, &
+                source=channel_products(dm_cols, v_cols, history_rows, .true., .true.))
             deallocate(dm_cols)
             allocate(raw(self%orbitals%n_param, 2 * n_list))
             do i_spin = 1, 2
@@ -1209,7 +1213,7 @@ contains
             self%n_nonlinear_dirs = size(map_comb_nl)
             if (self%settings%qn_method /= "ms_sp") then
                 call self%pack_differences(v_cols, partition, v_packed)
-                raw = channel_split_columns(v_packed, packed_rows)
+                allocate(raw, source=channel_split_columns(v_packed, packed_rows))
                 deallocate(v_packed)
                 call self%store_low_rank_dirs(nonlinear_potential_dirs_block, raw, &
                                               map_comb_nl, chol_comb_nl)
@@ -1227,8 +1231,9 @@ contains
             ! potential difference directions, rebased into the S-basis of their system
             call self%difference_columns(v_coulomb=v_cols)
             if (self%settings%qn_method == "ms_sp" .or. &
-                self%settings%qn_method == "ms_psb") a_opposite_spin = &
-                channel_products(dm_cols, v_cols, history_rows, .false., .true.)
+                self%settings%qn_method == "ms_psb") &
+                allocate(a_opposite_spin, source=channel_products( &
+                    dm_cols, v_cols, history_rows, .false., .true.))
             if (self%settings%qn_method /= "ms_sp") then
                 allocate(v_copy, mold=v_cols)
                 v_copy(history_rows(1, 1):history_rows(2, 1), :) = &
@@ -1243,13 +1248,14 @@ contains
             end if
             call self%difference_columns(v_linear=v_cols)
             if (self%settings%qn_method == "ms_sp" .or. &
-                self%settings%qn_method == "ms_psb") a_same_spin = &
-                channel_products(dm_cols, v_cols, history_rows, .true., .false.)
+                self%settings%qn_method == "ms_psb") &
+                allocate(a_same_spin, source=channel_products( &
+                    dm_cols, v_cols, history_rows, .true., .false.))
             if (self%settings%qn_method /= "ms_sp") then
                 call self%pack_differences(v_cols, partition, v_same_spin_packed)
                 deallocate(v_cols)
-                raw = channel_combined_columns(v_same_spin_packed, &
-                                               v_opposite_spin_packed, packed_rows)
+                allocate(raw, source=channel_combined_columns( &
+                    v_same_spin_packed, v_opposite_spin_packed, packed_rows))
                 deallocate(v_same_spin_packed, v_opposite_spin_packed)
                 call self%store_low_rank_dirs(linear_potential_dirs_block, raw, &
                                               map_comb, chol_comb)
@@ -1263,7 +1269,7 @@ contains
             ! differences packed only here, where they are used
             call self%pack_differences(dm_cols, partition, dm_packed)
             deallocate(dm_cols)
-            raw = channel_split_columns(dm_packed, packed_rows)
+            allocate(raw, source=channel_split_columns(dm_packed, packed_rows))
             deallocate(dm_packed)
             call self%store_low_rank_dirs(dm_dirs_block, raw, map_comb, chol_comb)
             call self%store_low_rank_dirs(dm_nonlinear_dirs_block, raw, map_comb_nl, &
@@ -1417,9 +1423,11 @@ contains
 
         ! rotate x into the static-Hessian eigenbasis and apply the level-shifted
         ! diagonal D^-1
-        rotated_x = self%orbitals%rotate_to_hess_eigenbasis(x)
-        divisors = level_shifted_divisors(self%orbitals%get_hess_eigval_pairs(), mu)
-        scaled_x = rotated_x / divisors
+        allocate(rotated_x, source=self%orbitals%rotate_to_hess_eigenbasis(x))
+        allocate( &
+            divisors, &
+            source=level_shifted_divisors(self%orbitals%get_hess_eigval_pairs(), mu))
+        allocate(scaled_x, source=rotated_x / divisors)
 
         ! fall back to the static part alone if there is no low-rank correction
         if (.not. allocated(self%coupling_matrix)) then
@@ -1863,8 +1871,8 @@ contains
         ! the channel in the column, as the symmetric product with the occupied MOs
         ! reads it; a channel without occupied orbitals has an empty block, for which
         ! BLAS still needs a leading dimension of at least one
-        history_rows = self%history_channel_rows()
-        packed_rows = self%packed_channel_rows()
+        allocate(history_rows, source=self%history_channel_rows())
+        allocate(packed_rows, source=self%packed_channel_rows())
         allocate(packed(self%orbitals%n_param, size(cols, 2)), diff(n_hist, n_hist))
         do i = 1, self%orbitals%n_particle
             n_occ = self%mo_channels(i)%n_occ
@@ -1912,7 +1920,7 @@ contains
         ! form the product M D of every difference matrix, whose upper triangle is
         ! filled from the triangle of every particle channel in its column, and pack
         ! the commutator (M D)^T - M D
-        history_rows = self%history_channel_rows()
+        allocate(history_rows, source=self%history_channel_rows())
         allocate(packed(self%orbitals%n_param, size(cols, 2)), diff(n_ao, n_ao), &
                  diff_dm(n_ao, n_ao, self%orbitals%n_particle))
         do k = 1, size(cols, 2, kind=ip)
@@ -2001,10 +2009,11 @@ contains
         n_particle = self%orbitals%n_particle
 
         ! unpack trial vector
-        x_full = unpack_asymm(x, n_particle, n_ao)
+        allocate(x_full, source=unpack_asymm(x, n_particle, n_ao))
 
         ! get static part
-        hess_x_full = hess_x_static_oao(x_full, self%fock_oo, self%fock_vv)
+        allocate(hess_x_full, &
+                 source=hess_x_static_oao(x_full, self%fock_oo, self%fock_vv))
 
         ! project, scale and pack the static part; the static part is already confined
         ! to the occupied-virtual and virtual-occupied subspace in exact arithmetic,
@@ -2012,7 +2021,6 @@ contains
         scale = merge(4.0_rp, 2.0_rp, n_particle == 1)
         hess_x = pack_add_transpose(project_ov(hess_x_full, self%dm_oao), scale, &
                                     -scale, size(x, kind=ip))
-        deallocate(x_full, hess_x_full)
 
     end function hess_x_static_density_qn_oao
 
@@ -2403,6 +2411,8 @@ contains
         if (n_diff == 0) return
 
         ! multiply the copied rows of every pair of channels whose block is requested
+        allocate(dm_rows, mold=dm_cols(rows(1, 1):rows(2, 1), :))
+        allocate(v_rows, mold=v_cols(rows(1, 1):rows(2, 1), :))
         do i = 1, 2
             if (.not. (same .or. cross)) exit
             dm_rows = dm_cols(rows(1, i):rows(2, i), :)
@@ -2436,7 +2446,6 @@ contains
         allocate(a(n_diff, n_diff))
         call build_a_part(dm_cols, v_cols, a)
         a_t = congruence_transform(a, map, chol)
-        deallocate(a)
 
     end function build_a_transformed
 
@@ -2464,13 +2473,12 @@ contains
 
         ! symmetrize the same-spin blocks and cross-symmetrize the opposite-spin
         ! blocks exactly, since the opposite-spin potential difference is purely linear
-        a_full = 0.5_rp * (same_products + transpose(same_products))
+        allocate(a_full, source=0.5_rp * (same_products + transpose(same_products)))
         a_full(1:n_diff, n_diff + 1:) = opposite_products(1:n_diff, n_diff + 1:)
         a_full(n_diff + 1:, 1:n_diff) = opposite_products(n_diff + 1:, 1:n_diff)
         call cross_symmetrize(a_full(1:n_diff, n_diff + 1:), &
                               a_full(n_diff + 1:, 1:n_diff))
         a_block = congruence_transform(a_full, map, chol)
-        deallocate(a_full)
 
     end function build_a_block_linear_os
 
@@ -2493,6 +2501,8 @@ contains
 
         n_diff = size(dm_cols, 2, kind=ip)
         allocate(a_same(n_diff, n_diff, 2))
+        allocate(dm_rows, mold=dm_cols(rows(1, 1):rows(2, 1), :))
+        allocate(v_nonlinear_rows, mold=v_nonlinear_cols(rows(1, 1):rows(2, 1), :))
         do j = 1, 2
             ! copy the rows of the spin channel
             dm_rows = dm_cols(rows(1, j):rows(2, j), :)
@@ -2506,7 +2516,6 @@ contains
         a_full(n_diff + 1:2 * n_diff, n_diff + 1:2 * n_diff) = a_same(:, :, 2)
         deallocate(a_same)
         a_block = congruence_transform(a_full, map, chol)
-        deallocate(a_full)
 
     end function build_a_block_nonlinear_os
 
@@ -2521,10 +2530,9 @@ contains
 
         real(rp), allocatable :: averaged(:, :)
 
-        averaged = 0.5_rp * (a12 + transpose(a21))
+        allocate(averaged, source=0.5_rp * (a12 + transpose(a21)))
         a12 = averaged
         a21 = transpose(averaged)
-        deallocate(averaged)
 
     end subroutine cross_symmetrize
 
@@ -2677,7 +2685,6 @@ contains
         do j = 1, n_accepted
             chol(:, j) = chol(:, j) * col_norm(map(j))
         end do
-        deallocate(metric, piv, work, col_norm, usable)
 
     end subroutine factorize_history
 
@@ -2780,8 +2787,7 @@ contains
 
         integer(ip) :: n_dm, n_accepted
         real(rp), allocatable :: a(:, :), a_tilde(:, :), eig_vecs(:, :), eig_vals(:), &
-                                 eig_vals_inv(:)
-        real(rp), allocatable :: y_gram(:, :)
+                                 eig_vals_inv(:), y_gram(:, :)
         real(rp) :: eig_val_thresh
 
         ! initialize error flag
@@ -2801,7 +2807,7 @@ contains
         call build_a_part(dm_cols, v_cols, a)
 
         ! congruence-transform to the orthonormalized, rank-independent S-basis
-        a_tilde = congruence_transform(a, map, chol)
+        allocate(a_tilde, source=congruence_transform(a, map, chol))
         deallocate(a)
 
         ! perform spectral decomposition
@@ -2816,13 +2822,12 @@ contains
         eig_vals_inv = truncated_eigval_inv(eig_vals, eig_val_thresh)
 
         ! discard directions failing the MS-SR1 skipping criterion
-        y_gram = response_gram(v_cols, map, chol)
+        allocate(y_gram, source=response_gram(v_cols, map, chol))
         call apply_ms_sr1_skip(eig_vals, eig_vecs, y_gram, eig_vals_inv)
         deallocate(y_gram)
 
         ! reassemble the pseudoinverse
         a_inv = spectral_to_dense(eig_vecs, eig_vals_inv)
-        deallocate(a_tilde, eig_vecs, eig_vals, eig_vals_inv)
 
     end subroutine get_ms_a_inv
 
@@ -2873,9 +2878,9 @@ contains
 
         ! congruence-transform both A to the orthonormalized, rank-independent S-basis,
         ! enforcing the symmetry they have in exact arithmetic
-        a_tilde_coulomb = congruence_transform(a_coulomb, map, chol)
+        allocate(a_tilde_coulomb, source=congruence_transform(a_coulomb, map, chol))
         a_tilde_coulomb = 0.5_rp * (a_tilde_coulomb + transpose(a_tilde_coulomb))
-        a_tilde_exchange = congruence_transform(a_exchange, map, chol)
+        allocate(a_tilde_exchange, source=congruence_transform(a_exchange, map, chol))
         a_tilde_exchange = 0.5_rp * (a_tilde_exchange + transpose(a_tilde_exchange))
 
         ! perform spectral decompositions
@@ -2938,7 +2943,6 @@ contains
         call dgemm("T", "N", n_dm, n_dm, flat_len, 1.0_rp, v_cols, flat_len, v_cols, &
                    flat_len, 0.0_rp, gram, n_dm)
         y_gram = congruence_transform(gram, map, chol)
-        deallocate(gram)
 
     end function response_gram
 
@@ -2967,7 +2971,6 @@ contains
             y_norm = sqrt(max(ddot(n, eig_vecs(:, i), 1_ip, temp, 1_ip), 0.0_rp))
             if (abs(eig_vals(i)) < ms_sr1_skip_thresh * y_norm) eig_vals_inv(i) = 0.0_rp
         end do
-        deallocate(temp)
 
     end subroutine apply_ms_sr1_skip
 
@@ -2990,7 +2993,6 @@ contains
             scaled(:, i) = scaled(:, i) * inv_eigvals(i)
         end do
         call dgemm("N", "T", n, n, n, 1.0_rp, scaled, n, eigvecs, n, 0.0_rp, mat, n)
-        deallocate(scaled)
 
     end function spectral_to_dense
 

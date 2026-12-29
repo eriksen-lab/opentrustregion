@@ -198,13 +198,13 @@ contains
         real(rp), intent(out) :: eigvecs(:, :, :), eigvals(:, :)
 
         integer(ip) :: n_ao, n_particle, i, lwork, info
-        real(rp), allocatable :: a(:, :), work(:)
+        real(rp) :: a(size(fock_oo, 1), size(fock_oo, 1))
+        real(rp), allocatable :: work(:)
         external :: dsyev
 
         n_ao = size(fock_oo, 1)
         n_particle = size(fock_oo, 3)
 
-        allocate(a(n_ao, n_ao))
         do i = 1, n_particle
             a = fock_vv(:, :, i) - fock_oo(:, :, i)
             allocate(work(1))
@@ -216,7 +216,6 @@ contains
             deallocate(work)
             eigvecs(:, :, i) = a
         end do
-        deallocate(a)
 
     end subroutine ref_diagonalize_static_part
 
@@ -1830,10 +1829,11 @@ contains
             ! channel, transformed back to the OAO basis
             !
             real(rp), intent(in) :: coupling
-            real(rp), allocatable :: expected(:)
+            real(rp) :: expected(n_param)
 
-            real(rp), allocatable :: x_full(:, :, :), delta_dm(:, :, :), &
-                                     delta_dm_ao(:, :, :), response(:, :, :)
+            real(rp) :: &
+                x_full(n_ao, n_ao, n_particle), delta_dm(n_ao, n_ao, n_particle), &
+                delta_dm_ao(n_ao, n_ao, n_particle), response(n_ao, n_ao, n_particle)
             integer(ip) :: k
 
             x_full = ref_unpack_asymm(x, n_particle, n_ao)

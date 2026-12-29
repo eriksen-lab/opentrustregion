@@ -977,10 +977,10 @@ contains
         if (error /= 0) return
 
         ! rotate residual into the eigenbasis of the static Hessian part
-        rotated_residual = self%rotate_to_hess_eigenbasis(residual)
+        allocate(rotated_residual, source=self%rotate_to_hess_eigenbasis(residual))
 
         ! get eigenvalue pairs of the static Hessian part
-        eigval_pairs = self%get_hess_eigval_pairs()
+        allocate(eigval_pairs, source=self%get_hess_eigval_pairs())
 
         ! apply level-shifted diagonal scaling in the eigenbasis
         rotated_residual = rotated_residual / level_shifted_divisors(eigval_pairs, mu)
@@ -1009,7 +1009,7 @@ contains
 
         ! fill the requested slots with the rotations belonging to the most negative
         ! remaining eigenvalue pairs, stopping as soon as none is negative any more
-        remaining_pairs = eigval_pairs
+        allocate(remaining_pairs, source=eigval_pairs)
         allocate(unit_vector(size(eigval_pairs)))
         do ivec = 1, size(trial_vectors, 2, kind=ip)
             min_idx = minloc(remaining_pairs, dim=1)
@@ -1102,8 +1102,6 @@ contains
         call dgemm("N", "T", n, n, n, 1.0_rp, scaled, n, eigvecs, n, 0.0_rp, &
                    inv_sqrtA, n)
 
-        deallocate(eigvecs, eigvals, scaled)
-
     end subroutine compute_sqrt_and_inv_sqrt
 
     subroutine compute_inv_sqrt_near_identity(A, inv_sqrtA, settings, error)
@@ -1134,7 +1132,7 @@ contains
         n = size(A, 1)
 
         ! perturbation from the identity
-        e = A
+        allocate(e, source=A)
         do i = 1, n
             e(i, i) = e(i, i) - 1.0_rp
         end do
@@ -1239,7 +1237,6 @@ contains
             call dgemm("N", "N", n, n, n, 1.0_rp, expA, n, expA, n, 0.0_rp, tmp, n)
             expA = tmp
         end do
-        deallocate(tmp)
 
     end function matrix_exponential
 

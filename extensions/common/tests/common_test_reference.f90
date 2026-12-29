@@ -466,7 +466,7 @@ contains
         class(*), intent(in), pointer :: context
         logical :: test_passed
 
-        real(rp), allocatable :: dm_ao(:, :), response(:, :)
+        real(rp) :: dm_ao(n_ao, n_ao), response(n_ao, n_ao)
         integer(ip) :: error
 
         ! assume tests pass
@@ -479,9 +479,6 @@ contains
                 "closed-shell case provided"//message//" not associated with value."
             return
         end if
-
-        ! allocate arrays
-        allocate(dm_ao(n_ao, n_ao), response(n_ao, n_ao))
 
         ! generate random density matrix
         call random_number(dm_ao)
@@ -503,9 +500,6 @@ contains
             test_passed = .false.
         end if
 
-        ! deallocate arrays
-        deallocate(dm_ao, response)
-
     end function check_get_response_cs_funptr
 
     function check_get_response_os_funptr(get_response_funptr, test_name, message, &
@@ -521,7 +515,7 @@ contains
         class(*), intent(in), pointer :: context
         logical :: test_passed
 
-        real(rp), allocatable :: dm_ao(:, :, :), response(:, :, :)
+        real(rp) :: dm_ao(n_ao, n_ao, n_particle), response(n_ao, n_ao, n_particle)
         integer(ip) :: error
 
         ! assume tests pass
@@ -534,9 +528,6 @@ contains
                 "open-shell case provided"//message//" not associated with value."
             return
         end if
-
-        ! allocate arrays
-        allocate(dm_ao(n_ao, n_ao, n_particle), response(n_ao, n_ao, n_particle))
 
         ! generate random density matrix
         call random_number(dm_ao)
@@ -558,9 +549,6 @@ contains
             test_passed = .false.
         end if
 
-        ! deallocate arrays
-        deallocate(dm_ao, response)
-
     end function check_get_response_os_funptr
 
     function check_get_response_c_funptr(get_response_c_funptr, n_particle, test_name, &
@@ -578,7 +566,7 @@ contains
         logical :: test_passed
 
         procedure(get_response_c_type), pointer :: get_response_funptr_c
-        real(c_rp), allocatable :: dm_ao(:, :, :), response(:, :, :)
+        real(c_rp) :: dm_ao(n_ao, n_ao, n_particle), response(n_ao, n_ao, n_particle)
         character(len=:), allocatable :: shell
         integer(c_ip) :: error
 
@@ -599,9 +587,6 @@ contains
         ! convert to Fortran function pointer
         call c_f_procpointer(cptr=get_response_c_funptr, fptr=get_response_funptr_c)
 
-        ! allocate arrays
-        allocate(dm_ao(n_ao, n_ao, n_particle), response(n_ao, n_ao, n_particle))
-
         ! generate random density matrix
         call random_number(dm_ao)
 
@@ -621,9 +606,6 @@ contains
                 message//" for "//shell//" case wrong."
             test_passed = .false.
         end if
-
-        ! deallocate arrays
-        deallocate(dm_ao, response)
 
     end function check_get_response_c_funptr
 
