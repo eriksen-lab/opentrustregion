@@ -14,7 +14,7 @@ module otr_density_qn_test_reference
     use test_reference, only: is_close
     use, intrinsic :: iso_c_binding, only: &
         c_bool, c_char, c_ptr, c_funptr, c_f_procpointer, c_associated, c_intptr_t, &
-        c_null_char, c_null_funptr, c_null_ptr, c_int8_t, c_sizeof
+        c_null_char, c_null_funptr, c_null_ptr, c_loc, c_sizeof
 
     implicit none
 
@@ -369,20 +369,20 @@ contains
         ! tests need no values of their own
         !
         use otr_density_qn_c_interface, only: density_qn_settings_type_c
-        use test_reference, only: ref_character_from_c
+        use test_reference, only: ref_character_from_c, fill_bytes
 
         character(kind=c_char), intent(in) :: name_c(*)
         real(c_rp), intent(out) :: field_value
         character(kind=c_char), intent(out) :: keyword_c(kw_len + 1)
 
-        type(density_qn_settings_type_c) :: values
+        type(density_qn_settings_type_c), target :: values
 
         ! export reference values into settings filled with bytes that differ from
         ! both fills of the layout tests, so that a field the export does not set
         ! differs from what they read in both, and select field by name
         field_value = 0.0_c_rp
         keyword_c = c_null_char
-        values = transfer(spread(2_c_int8_t, 1, c_sizeof(values)), values)
+        call fill_bytes(c_loc(values), c_sizeof(values))
         call get_reference_density_qn_values(values)
         select case (ref_character_from_c(name_c))
         case ("logger")

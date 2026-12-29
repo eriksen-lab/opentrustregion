@@ -12,7 +12,7 @@ module otr_oao_test_reference
     use otr_common_test_reference, only: n_particle, n_ao, ref_orbital_basis_settings
     use, intrinsic :: iso_c_binding, only: c_bool, c_char, c_intptr_t, c_null_char, &
                                            c_null_funptr, c_null_ptr, c_associated, &
-                                           c_int8_t, c_sizeof
+                                           c_loc, c_sizeof
 
     implicit none
 
@@ -105,20 +105,20 @@ contains
         ! values of their own
         !
         use otr_oao_c_interface, only: oao_settings_type_c
-        use test_reference, only: ref_character_from_c
+        use test_reference, only: ref_character_from_c, fill_bytes
 
         character(kind=c_char), intent(in) :: name_c(*)
         real(c_rp), intent(out) :: field_value
         character(kind=c_char), intent(out) :: keyword_c(kw_len + 1)
 
-        type(oao_settings_type_c) :: values
+        type(oao_settings_type_c), target :: values
 
         ! export reference values into settings filled with bytes that differ from
         ! both fills of the layout tests, so that a field the export does not set
         ! differs from what they read in both, and select field by name
         field_value = 0.0_c_rp
         keyword_c = c_null_char
-        values = transfer(spread(2_c_int8_t, 1, c_sizeof(values)), values)
+        call fill_bytes(c_loc(values), c_sizeof(values))
         call get_reference_oao_values(values)
         select case (ref_character_from_c(name_c))
         case ("logger")
