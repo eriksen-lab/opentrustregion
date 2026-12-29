@@ -458,10 +458,10 @@ contains
         !
         type(c_callbacks_type), intent(inout) :: callbacks
         logical(c_bool), intent(in) :: initialized
-        type(c_funptr), intent(in) :: &
+        type(c_funptr), intent(in), value :: &
             precond_c_funptr, project_c_funptr, get_extra_trial_vectors_c_funptr, &
             conv_check_c_funptr, stability_hess_x_c_funptr, logger_c_funptr
-        type(c_ptr), intent(in) :: context_c
+        type(c_ptr), intent(in), value :: context_c
 
         ! settings that were not initialized are replaced by the default settings and
         ! therefore provide neither optional callback functions nor a host context
@@ -591,7 +591,7 @@ contains
         real(rp), intent(in), target :: x(:)
         real(rp), intent(out), target :: hess_x(:)
         integer(ip), intent(out) :: error
-        type(c_ptr), intent(in) :: host_context
+        type(c_ptr), intent(in), value :: host_context
 
         integer(c_ip) :: error_c
 

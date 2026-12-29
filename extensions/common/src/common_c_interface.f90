@@ -122,7 +122,7 @@ contains
         ! this function returns the level of a holder at the address a C wrapper
         ! receives as context, or a disassociated pointer for a null address
         !
-        type(c_ptr), intent(in) :: context_c
+        type(c_ptr), intent(in), value :: context_c
         type(holder_level_type), pointer :: held
 
         held => null()
@@ -139,8 +139,8 @@ contains
         !
         class(c_callbacks_type), intent(inout) :: callbacks
         logical(c_bool), intent(in) :: initialized
-        type(c_funptr), intent(in) :: logger_c_funptr
-        type(c_ptr), intent(in) :: context_c
+        type(c_funptr), intent(in), value :: logger_c_funptr
+        type(c_ptr), intent(in), value :: context_c
 
         if (.not. initialized) return
         if (c_associated(logger_c_funptr)) &
@@ -165,7 +165,7 @@ contains
 
         type(extension_holder_type), intent(inout), target :: holder
         type(solver_settings_type_c), intent(in) :: solver_settings_c
-        type(c_ptr), intent(in) :: solver_state_c
+        type(c_ptr), intent(in), value :: solver_state_c
         class(settings_type), intent(in) :: settings
         integer(ip), intent(out) :: error
 

@@ -504,6 +504,10 @@ the origin parameters).
 - gfortran 16 rejects defining anything through the associate name of an `intent(in)`
   pointer dummy (`select type (context)` then `context%n = ...`); point a local pointer at
   the selected object and define through it.
+- gfortran stores `c_funloc(proc)` passed to a dummy without `value` as a constant in
+  `.rodata`, so the shared libraries need text relocations (`DT_TEXTREL`), which hardened
+  systems refuse to load; scalar `intent(in)` `type(c_ptr)` and `type(c_funptr)` dummies
+  are always `value`, also in tests.
 - Flang needs an explicit initializer (`= stability_settings_type()`) on derived-type
   components for the default structure constructor, and counts on edit descriptors (`1X`).
 - `pip install` configures CMake in a temporary directory; a kept `-C build-dir=build` is
